@@ -27,11 +27,12 @@ $outbox = new Outbox($settings->dataDir, $store);
 $fixtureFile = $settings->dataDir.'/fixture-recovery.json';
 $receiver = new class implements Delivery {
     public array $received = [];
+    public int $deliveryStatus = 200;
     public function post(string $url, array $headers, string $body): array {
         $message = json_decode($body, true, flags:JSON_THROW_ON_ERROR);
         if (isset($message['challenge'])) return ['status'=>200, 'body'=>json_encode(['challenge'=>$message['challenge']])];
-        $this->received[] = $message['eventId'];
-        return ['status'=>200, 'body'=>''];
+        if ($this->deliveryStatus === 200) $this->received[] = $message['eventId'];
+        return ['status'=>$this->deliveryStatus, 'body'=>''];
     }
 };
 $service = new Service($outbox, $receiver);
@@ -49,10 +50,12 @@ if (($argv[1] ?? null) === 'prepare') {
     $feed->_categoryId($category);
     $feedId = FreshRSS_Factory::createFeedDao('alice')->addFeedObject($feed);
     verify((bool)$feedId, 'fixture feed is persisted');
-    $subscription = ['name'=>'article.created', 'arguments'=>['feed_id'=>$feedId],
+    $subscription = ['name'=>'article.created', 'ttlMs'=>300000, 'arguments'=>['feed_id'=>$feedId],
         'delivery'=>['mode'=>'webhook', 'url'=>'https://receiver.example.test/recovery',
             'secret'=>'whsec_'.base64_encode(random_bytes(32))]];
-    $sub = $service->subscription($principal, $subscription, false)['id'];
+    $registration = $service->subscription($principal, $subscription, false);
+    $sub = $registration['id'];
+    $initialExpiry = $registration['refreshBefore'];
     $id = '1730000000000901';
     $entry = new FreshRSS_Entry($feedId, 'recovery-guid', 'Recovery fixture', 'Fixture author',
         '<p>Fixture body</p>', 'https://example.test/recovery-article', time());
@@ -64,9 +67,19 @@ if (($argv[1] ?? null) === 'prepare') {
     verify(isset($candidates[$id]), 'recovery article was staged');
     $candidate = $candidates[$id];
     verify($outbox->enqueue($candidate, $category, 'Recovery fixture', time()) === 1, 'committed delivery persists before container removal');
+    $receiver->deliveryStatus = 503;
+    verify($outbox->process('alice', $receiver)['sent'] === 0, 'receiver is temporarily unavailable before container removal');
+    $db = new PDO('sqlite:'.$settings->dataDir.'/events.sqlite', options:[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+    $retry = $db->prepare('SELECT attempt,next_at FROM deliveries WHERE subscription_id=? AND delivered=0');
+    $retry->execute([$sub]);
+    $pending = $retry->fetch(PDO::FETCH_ASSOC);
+    $retry->closeCursor();
+    verify($pending !== false && (int)$pending['attempt'] === 1 && (int)$pending['next_at'] > time(),
+        'temporary failure persists a scheduled retry');
+    $nextAttempt = (int)$pending['next_at'];
     $previous = umask(0077);
     try {
-        file_put_contents($fixtureFile,json_encode(compact('token','subscription','sub','id','candidate','category'),flags:JSON_THROW_ON_ERROR));
+        file_put_contents($fixtureFile,json_encode(compact('token','subscription','sub','id','candidate','category','initialExpiry','nextAttempt'),flags:JSON_THROW_ON_ERROR));
     } finally { umask($previous); }
     exit;
 }
@@ -86,8 +99,24 @@ if ($phase === 'rollback') {
 $principal = $store->authorize($fixture['token'], $settings->resource, time());
 verify($principal?->user === 'alice', 'replacement container authorizes the existing grant');
 verify((new Reader($principal))->getArticle($fixture['id'])['id'] === $fixture['id'], 'replacement container reads persisted article');
-verify($service->subscription($principal, $fixture['subscription'], false)['id'] === $fixture['sub'], 'renewal after recreation preserves subscription identity');
-verify($service->flushCommitted('alice')['sent'] === 1, 'pending event resumes in replacement container');
+$renewal = array_replace($fixture['subscription'], ['ttlMs'=>900000]);
+$renewed = $service->subscription($principal, $renewal, false);
+verify($renewed['id'] === $fixture['sub'] && $renewed['refreshBefore'] > $fixture['initialExpiry'],
+    'renewal after recreation extends expiry on the same subscription');
+$db = new PDO('sqlite:'.$settings->dataDir.'/events.sqlite', options:[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+$retry = $db->prepare('SELECT attempt,next_at FROM deliveries WHERE subscription_id=? AND delivered=0');
+$retry->execute([$fixture['sub']]);
+$pending = $retry->fetch(PDO::FETCH_ASSOC);
+$retry->closeCursor();
+verify($pending !== false && (int)$pending['attempt'] === 1 && (int)$pending['next_at'] === $fixture['nextAttempt'],
+    'retry attempt and schedule survive recreation');
+if ($fixture['nextAttempt'] > time()) {
+    verify($service->flushCommitted('alice')['sent'] === 0 && $receiver->received === [],
+        'replacement container respects the persisted retry delay');
+}
+// Advance only the synthetic retry schedule so CI does not wait for backoff.
+$db->prepare('UPDATE deliveries SET next_at=? WHERE subscription_id=?')->execute([time(),$fixture['sub']]);
+verify($service->flushCommitted('alice')['sent'] === 1, 'pending retry resumes with a healthy receiver');
 $expected = 'evt_'.hash('sha256',$fixture['sub'].'|'.$fixture['id']);
 verify($receiver->received === [$expected], 'exact stable event ID acknowledged');
 verify($service->flushCommitted('alice')['sent'] === 0, 'later refresh does not duplicate the event');
@@ -98,7 +127,6 @@ $expiredId = $service->subscription($principal, $expiring, false)['id'];
 $expiredCandidate = $fixture['candidate'];
 $expiredCandidate['observed_us'] = (int)(microtime(true)*1000000);
 verify($outbox->enqueue($expiredCandidate, $fixture['category'], 'Recovery fixture', time()) === 1, 'expiry fixture has one pending event');
-$db = new PDO('sqlite:'.$settings->dataDir.'/events.sqlite', options:[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
 $db->prepare('UPDATE subscriptions SET expires_at=? WHERE id=?')->execute([time()-1,$expiredId]);
 verify($service->flushCommitted('alice')['sent'] === 0 && $receiver->received === [$expected], 'expired subscription cannot deliver queued work');
 $expiredHistory = array_filter($outbox->history('alice')['recent'],
