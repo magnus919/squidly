@@ -25,4 +25,5 @@ APACHE
 apache2ctl start
 trap 'apache2ctl stop >/dev/null 2>&1 || true' EXIT
 sleep 1
-php /work/tests/http-flow.php
+php /work/tests/http-flow.php chatgpt
+php /work/tests/http-flow.php codex

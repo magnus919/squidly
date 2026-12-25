@@ -31,8 +31,11 @@ $verifier=bin2hex(random_bytes(32));$challenge=rtrim(strtr(base64_encode(hash('s
 $store=new Store($s->dataDir);
 $store->registerChatGpt(['client_id'=>ChatGptClient::ID,'redirect_uris'=>[ChatGptClient::REDIRECT],'token_endpoint_auth_methods_supported'=>['none','private_key_jwt'],'grant_types'=>['authorization_code','refresh_token'],'response_types'=>['code']]);
 check($store->supportsCimd(),'verified official metadata enables CIMD');
+$store->registerChatGpt(['client_id'=>ChatGptClient::CODEX_ID,'application_type'=>'native','redirect_uris'=>[ChatGptClient::CODEX_REDIRECT],'token_endpoint_auth_methods_supported'=>['none'],'grant_types'=>['authorization_code','refresh_token'],'response_types'=>['code']],true);
+check(ChatGptClient::validCodexRedirect('http://127.0.0.1:52546/callback'),'native loopback callback supports ephemeral port');
 
-$q=['response_type'=>'code','client_id'=>ChatGptClient::ID,'redirect_uri'=>ChatGptClient::REDIRECT,'scope'=>Scopes::READ,'state'=>'synthetic-state','code_challenge'=>$challenge,'code_challenge_method'=>'S256','resource'=>$s->resource];
+$codex=($argv[1]??'')==='codex';$clientName=$codex?'Codex':'ChatGPT';
+$q=['response_type'=>'code','client_id'=>$codex?ChatGptClient::CODEX_ID:ChatGptClient::ID,'redirect_uri'=>$codex?'http://127.0.0.1:52546/callback':ChatGptClient::REDIRECT,'scope'=>Scopes::READ,'state'=>'synthetic-state','code_challenge'=>$challenge,'code_challenge_method'=>'S256','resource'=>$s->resource];
 $url=$s->authorize.'&'.http_build_query($q);
 $c=client();
 $r=request($c,$s->resource);check($r['status']===401,'anonymous resource protected');
@@ -48,7 +51,7 @@ check(in_array($r['status'],[302,303],true),'native form login accepted');
 $r=request($c,location($r,$s));$f=fields($r['body']);
 check($r['status']===200&&str_contains($r['body'],'Connect to Squidly')&&isset($f['_csrf'],$f['nonce']),'logged-in account sees consent');
 $r=request($c,$s->authorize,['decision'=>'allow','_csrf'=>$f['_csrf'],'nonce'=>$f['nonce']]);
-check(in_array($r['status'],[302,303],true)&&str_starts_with($r['headers']['location']??'',ChatGptClient::REDIRECT.'?'),'consent returns registered client redirect');
+check(in_array($r['status'],[302,303],true)&&str_starts_with($r['headers']['location']??'',$q['redirect_uri'].'?'),'consent returns registered client redirect');
 parse_str(parse_url($r['headers']['location'],PHP_URL_QUERY),$reply);
 check(($reply['state']??null)===$q['state']&&($reply['iss']??null)===$s->issuer&&isset($reply['code']),'consent returns code, state and issuer');
 $form=['grant_type'=>'authorization_code','code'=>$reply['code'],'redirect_uri'=>$q['redirect_uri'],'client_id'=>$q['client_id'],'code_verifier'=>$verifier,'resource'=>$s->resource];
@@ -61,9 +64,9 @@ $r=request(client(),$s->token,['grant_type'=>'refresh_token','refresh_token'=>$t
 $renewed=json_decode($r['body'],true);
 check($r['status']===200&&isset($renewed['access_token'],$renewed['refresh_token']),'real HTTP renewable authorization');
 $r=request($c,$s->base.'/i/?c=squidly&a=account');
-check($r['status']===200&&str_contains($r['body'],'Squidly connected apps')&&str_contains($r['body'],'ChatGPT'),'native connected-apps view');
+check($r['status']===200&&str_contains($r['body'],'Squidly connected apps')&&str_contains($r['body'],$clientName),'native connected-apps view');
 $doc=new DOMDocument();libxml_use_internal_errors(true);$doc->loadHTML($r['body']);$f=[];
-foreach($doc->getElementsByTagName('li') as $li){if(str_contains($li->textContent,'ChatGPT')){$f=fields($doc->saveHTML($li));break;}}
+foreach($doc->getElementsByTagName('li') as $li){if(str_contains($li->textContent,$clientName)){$f=fields($doc->saveHTML($li));break;}}
 check(isset($f['_csrf'],$f['grant']),'revocation control rendered for exact grant');
 $r=request($c,$s->base.'/i/?c=squidly&a=account',['_csrf'=>$f['_csrf'],'grant'=>$f['grant']]);
 check($r['status']===303,'connected app revocation accepted');

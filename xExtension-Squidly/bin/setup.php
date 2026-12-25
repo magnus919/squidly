@@ -4,7 +4,7 @@ if(PHP_SAPI!=='cli')exit(1);
 require dirname(__DIR__).'/vendor/autoload.php';
 use Squidly\Settings;
 use Squidly\Auth\{Store,KeyMaterial,ChatGptClient};
-$options=getopt('', ['base-url:','data-dir:','client-id::','name::','redirect-uri::','discovery-file::','persist-settings','event-callback-hosts::','register-chatgpt-cimd']);
+$options=getopt('', ['base-url:','data-dir:','client-id::','name::','redirect-uri::','discovery-file::','persist-settings','event-callback-hosts::','register-chatgpt-cimd','register-codex-cimd']);
 try{
     $s=new Settings((string)($options['base-url']??''),(string)($options['data-dir']??''));
     if($s->dataDir===''||$s->dataDir[0]!=='/')throw new InvalidArgumentException('Provide an absolute private data directory.');
@@ -21,6 +21,10 @@ try{
     if(array_key_exists('register-chatgpt-cimd',$options)){
         $store->registerChatGpt(ChatGptClient::fetch());
         echo "Registered verified ChatGPT client metadata document\n";
+    }
+    if(array_key_exists('register-codex-cimd',$options)){
+        $store->registerChatGpt(ChatGptClient::fetch(true),true);
+        echo "Registered verified Codex native client metadata document\n";
     }
     if(isset($options['client-id'])){
         $id=(string)$options['client-id'];$name=(string)($options['name']??'');$redirect=(string)($options['redirect-uri']??'');

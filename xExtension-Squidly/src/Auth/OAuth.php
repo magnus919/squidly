@@ -39,7 +39,10 @@ final class OAuth {
             throw OAuthServerException::invalidRequest('authorization request');
         }
         $c=$this->store->client($q['client_id']);
-        if ($c===null || $c['redirect_uri']!==$q['redirect_uri']) throw OAuthServerException::invalidRequest('redirect_uri');
+        if ($c===null) throw OAuthServerException::invalidRequest('client_id');
+        $valid=$c['id']===ChatGptClient::CODEX_ID&&$c['redirect_uri']===ChatGptClient::CODEX_REDIRECT
+            ?ChatGptClient::validCodexRedirect($q['redirect_uri']):$c['redirect_uri']===$q['redirect_uri'];
+        if(!$valid)throw OAuthServerException::invalidRequest('redirect_uri');
         return $this->server->validateAuthorizationRequest($request);
     }
     public function complete(AuthorizationRequestInterface $request,string $username,bool $approved): ResponseInterface {
