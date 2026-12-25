@@ -154,6 +154,32 @@ check(count($outbox->candidates('alice'))===0,'native after-refresh hook verifie
 $pending=$outbox->claim('alice',time()+120);
 check($pending!==null&&json_decode($pending['body'],true)['data']['article_id']===$newId,'undelivered native event remains durably queued for retry');
 $service->subscription($a,$subscription,true);
+
+// A full queue must still drain, and partial fan-out must survive the next refresh.
+$saturated=$service->subscription($a,$subscription,false)['id'];
+$otherSubscription=$subscription;
+$otherSubscription['delivery']['url']='https://receiver.example.test/other';
+$other=$service->subscription($a,$otherSubscription,false)['id'];
+$db=new PDO('sqlite:'.$settings->dataDir.'/events.sqlite',options:[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+$seed=$db->prepare(<<<'SQL'
+WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n<5000)
+INSERT INTO deliveries(subscription_id,event_id,body,next_at)
+SELECT ?, 'fixture_' || n, '{}', CASE WHEN n=1 THEN ? ELSE ? END FROM rows
+SQL);
+$now=time();
+$seed->execute([$saturated,$now-1,$now+3600]);
+$outbox->stage('alice',$newId,$feedA,'guid-'.$newId,(int)(microtime(true)*1000000));
+check($service->flushCommitted('alice')['sent']===2,'saturated queue drains due work while other subscription receives the article');
+check(count($outbox->candidates('alice'))===1,'candidate retained while one subscription is full');
+check($service->flushCommitted('alice')['sent']===1,'next refresh delivers only the deferred subscription copy');
+check($outbox->candidates('alice')===[],'candidate cleared after fan-out completes');
+check($service->flushCommitted('alice')['sent']===0,'later refresh does not replay either copy');
+$articleEvents=array_column(array_filter(array_column($transport->messages,1),
+    static fn(array $message):bool=>($message['data']['article_id']??null)===$newId),'eventId');
+$expectedEvents=array_map(static fn(string $id):string=>'evt_'.hash('sha256',$id.'|'.$newId),[$other,$saturated]);
+check($articleEvents===$expectedEvents,'each subscription receives its stable event ID exactly once in the fixture');
+$service->subscription($a,$subscription,true);
+$service->subscription($a,$otherSubscription,true);
 check($reader->unsubscribe($feedA)['subscribed']===false,'remove owned subscription');
 check($reader->removeCategory($category['id'])['exists']===false,'empty category removed');
 echo "FreshRSS and MCP integration passed.\n";

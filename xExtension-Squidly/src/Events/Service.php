@@ -111,16 +111,20 @@ final class Service {
         if(!self::available())return;
         try{
             $user=\Minz_User::name();if(!is_string($user)||$user===\Minz_User::INTERNAL_USER||!App::activeUser($user))return;
-            $self=self::local();$entries=\FreshRSS_Factory::createEntryDao($user);$feedDao=\FreshRSS_Factory::createFeedDao($user);
-            foreach($self->outbox->candidates($user) as $candidate){
-                $entry=$entries->searchById($candidate['article']);
-                if($entry===null)continue; // not committed, or later removed; TTL bounds retention.
-                if($entry->feedId()!==(int)$candidate['feed']||$entry->guid()!==$candidate['guid']){$self->outbox->discard($user,$candidate['article']);continue;}
-                $f=$feedDao->searchById($entry->feedId());if($f===null)continue;
-                $self->outbox->enqueue($candidate,$f->categoryId(),Content::text($entry->title(true),500),time());
-            }
-            $result=$self->outbox->process($user,$self->delivery);
+            $result=self::local()->flushCommitted($user);
             if($result['failed']>0)\Minz_Log::warning('Squidly: '.$result['failed'].' event deliveries failed; see connected apps.');
         }catch(\Throwable){\Minz_Log::warning('Squidly event processing could not finish. FreshRSS refresh remains independent.');}
+    }
+
+    public function flushCommitted(string $user):array{
+        $entries=\FreshRSS_Factory::createEntryDao($user);$feedDao=\FreshRSS_Factory::createFeedDao($user);
+        foreach($this->outbox->candidates($user) as $candidate){
+            $entry=$entries->searchById($candidate['article']);
+            if($entry===null)continue; // not committed, or later removed; TTL bounds retention.
+            if($entry->feedId()!==(int)$candidate['feed']||$entry->guid()!==$candidate['guid']){$this->outbox->discard($user,$candidate['article']);continue;}
+            $f=$feedDao->searchById($entry->feedId());if($f===null)continue;
+            $this->outbox->enqueue($candidate,$f->categoryId(),Content::text($entry->title(true),500),time());
+        }
+        return $this->outbox->process($user,$this->delivery);
     }
 }
