@@ -10,6 +10,10 @@ final class Service {
     public function __construct(private readonly Outbox $outbox,private readonly Delivery $delivery){}
     public static function hosts():array{
         $raw=getenv('SQUIDLY_EVENT_CALLBACK_HOSTS');
+        if(!is_string($raw)){
+            try{$raw=\Squidly\Settings::persisted(rtrim(DATA_PATH,'/').'/squidly')['event_callback_hosts']??'';}
+            catch(\Throwable){return [];}
+        }
         if(!is_string($raw))return [];
         return array_values(array_filter(array_map(static fn($h)=>strtolower(trim($h)),explode(',',$raw)),static fn($h)=>preg_match('/^[a-z0-9][a-z0-9.-]+[a-z0-9]$/D',$h)===1));
     }

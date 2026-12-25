@@ -4,12 +4,20 @@ if(PHP_SAPI!=='cli')exit(1);
 require dirname(__DIR__).'/vendor/autoload.php';
 use Squidly\Settings;
 use Squidly\Auth\{Store,KeyMaterial};
-$options=getopt('', ['base-url:','data-dir:','client-id::','name::','redirect-uri::','discovery-file::']);
+$options=getopt('', ['base-url:','data-dir:','client-id::','name::','redirect-uri::','discovery-file::','persist-settings','event-callback-hosts::']);
 try{
     $s=new Settings((string)($options['base-url']??''),(string)($options['data-dir']??''));
     if($s->dataDir===''||$s->dataDir[0]!=='/')throw new InvalidArgumentException('Provide an absolute private data directory.');
     KeyMaterial::initialize($s->dataDir);
     $store=new Store($s->dataDir);
+    if(array_key_exists('persist-settings',$options)){
+        $file=$s->dataDir.'/settings.json';
+        if(is_link($file)||file_exists($file))throw new InvalidArgumentException('Private settings already exist; review and update them explicitly.');
+        $hosts=(string)($options['event-callback-hosts']??'');
+        foreach(explode(',',$hosts) as $host)if($host!==''&&!preg_match('/^[a-z0-9][a-z0-9.-]+[a-z0-9]$/D',strtolower(trim($host))))throw new InvalidArgumentException('Specify exact receiver hostnames.');
+        $json=json_encode(['public_base_url'=>$s->base,'event_callback_hosts'=>$hosts],JSON_THROW_ON_ERROR|JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES);
+        $old=umask(0077);try{$h=fopen($file,'xb');if(!$h||fwrite($h,$json)!==strlen($json))throw new RuntimeException('Unable to persist private settings.');fclose($h);chmod($file,0600);}finally{umask($old);}
+    }
     if(isset($options['client-id'])){
         $id=(string)$options['client-id'];$name=(string)($options['name']??'');$redirect=(string)($options['redirect-uri']??'');
         $store->register($id,$name,$redirect); // public client, PKCE required

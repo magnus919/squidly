@@ -13,8 +13,10 @@ use Laminas\HttpHandlerRunner\Emitter\SapiEmitter;
 final class App {
     public static function settings(): Settings {
         $base=getenv('SQUIDLY_PUBLIC_BASE_URL');
+        $dir=rtrim(DATA_PATH,'/').'/squidly';
+        if(!is_string($base)||$base==='')$base=Settings::persisted($dir)['public_base_url']??null;
         if(!is_string($base)||$base==='')throw new \RuntimeException('Squidly requires a configured public HTTPS URL.');
-        return new Settings($base, rtrim(DATA_PATH,'/').'/squidly');
+        return new Settings($base,$dir);
     }
     public static function store(): Store {return new Store(self::settings()->dataDir);}
     public static function activeUser(?string $user): bool {

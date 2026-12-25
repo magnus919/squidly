@@ -39,6 +39,16 @@ final readonly class Settings {
         $this->revoke = $this->resource . '&route=revoke';
     }
 
+    /** Private administrator-owned configuration; environment may override values. */
+    public static function persisted(string $directory): array {
+        $path=$directory.'/settings.json';
+        if(!is_file($path))return [];
+        if(is_link($path)||(fileperms($path)&0077)!==0||filesize($path)>16384)throw new \RuntimeException('Squidly settings are not private or invalid.');
+        $data=json_decode(file_get_contents($path),true,flags:JSON_THROW_ON_ERROR);
+        if(!is_array($data))throw new \RuntimeException('Invalid private settings.');
+        return $data;
+    }
+
     public function protectedResource(): array {
         return ['resource' => $this->resource, 'authorization_servers' => [$this->issuer],
             'bearer_methods_supported' => ['header'], 'scopes_supported' => Auth\Scopes::ALL];
