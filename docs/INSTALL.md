@@ -55,6 +55,8 @@ The connected assistant can discover tools for reading, organizing saved entries
 - Clients can renew OAuth access with a valid refresh token and renew event subscriptions before expiry. Squidly caps subscription lifetime at 24 hours. A client that misses renewal must register the subscription again. Reconnect after a revoked grant requires new consent.
 - If a user revokes the grant, future queued delivery is blocked and tokens cease to work. Do not manually alter private databases or keys; use the connected-apps screen.
 
+See [event delivery acceptance](EVENT-ACCEPTANCE.md) for measured fixture timings and the staging verification procedure.
+
 ## Upgrade or revert
 
 Keep the previous extension directory and backed-up private data. Pause refresh, replace only the extension directory, preserve the data directory and environment, then re-enable and rerun the health checks. If the upgrade fails, disable Squidly and restore the previous extension and state as a matching pair. Do not restore stale authentication material while keeping new state. Disable its dedicated metadata route if uninstalling, and decommission the private Squidly state once grants are no longer needed. This does not require deleting any FreshRSS feed, user, article or unrelated extension.
