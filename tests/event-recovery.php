@@ -59,7 +59,9 @@ if (($argv[1] ?? null) === 'prepare') {
     $entry->_isUpdated(false);
     Service::beforeInsert($entry);
     verify(FreshRSS_Factory::createEntryDao('alice')->addEntry($entry->toArray(), false) === true, 'article committed');
-    $candidate = $outbox->candidates('alice')[0];
+    $candidates = array_column($outbox->candidates('alice'), null, 'article');
+    verify(isset($candidates[$id]), 'recovery article was staged');
+    $candidate = $candidates[$id];
     verify($outbox->enqueue($candidate, $category, 'Recovery fixture', time()) === 1, 'committed delivery persists before container removal');
     $previous = umask(0077);
     try {
