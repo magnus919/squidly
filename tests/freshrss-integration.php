@@ -124,6 +124,8 @@ $service=new Service($outbox,$transport);
 $subscription=['name'=>'article.created','arguments'=>['feed_id'=>$feedA],'delivery'=>['mode'=>'webhook','url'=>'https://receiver.example.test/events','secret'=>'whsec_'.base64_encode(random_bytes(32))]];
 $sub=$service->subscription($a,$subscription,false);
 check(str_starts_with($sub['id'],'sub_'),'verified event subscription');
+check($service->subscription($a,$subscription,false)['id']===$sub['id']&&count($transport->messages)===1,'idempotent refresh caches verification');
+
 $now=(int)(microtime(true)*1000000);
 $outbox->stage('alice',$aId,$feedA,'guid-'.$aId,$now);
 check(count($outbox->candidates('alice'))===1,'event candidate staged');
@@ -136,6 +138,21 @@ check($outbox->process('bob',$transport)['sent']===0,'Bob cannot deliver Alice e
 check($outbox->process('alice',$transport)['sent']===1,'durable event delivered');
 check($transport->messages[1][1]['data']['article_id']===$aId,'event carries expected minimal metadata');
 check($outbox->process('alice',$transport)['sent']===0,'event is not replayed after success');
+// Exercise real extension registration and actual FreshRSS hook ordering against
+// a newly committed synthetic article; the isolated network cannot reach callbacks.
+FreshRSS_Context::initUser('alice');
+Minz_ExtensionManager::init();
+$newId='1730000000000009';
+$newEntry=new FreshRSS_Entry($feedA,'guid-'.$newId,'New hook article','Synthetic author','<p>New article</p>','https://example.test/articles/'.$newId,time());
+$newEntry->_id($newId);$newEntry->_isUpdated(false);
+$entryDao=FreshRSS_Factory::createEntryDao('alice');
+$staged=Minz_ExtensionManager::callHook(Minz_HookType::EntryBeforeInsert,$newEntry);
+check($staged instanceof FreshRSS_Entry&&count($outbox->candidates('alice'))===1,'native registered before-insert hook stages new entry');
+check($entryDao->addEntry($staged->toArray(),false)===true,'native DAO commits synthetic entry');
+Minz_ExtensionManager::callHook(Minz_HookType::FeedsAfterActualize,[],1);
+check(count($outbox->candidates('alice'))===0,'native after-refresh hook verifies commit and queues entry');
+$pending=$outbox->claim('alice',time()+120);
+check($pending!==null&&json_decode($pending['body'],true)['data']['article_id']===$newId,'undelivered native event remains durably queued for retry');
 $service->subscription($a,$subscription,true);
 check($reader->unsubscribe($feedA)['subscribed']===false,'remove owned subscription');
 check($reader->removeCategory($category['id'])['exists']===false,'empty category removed');

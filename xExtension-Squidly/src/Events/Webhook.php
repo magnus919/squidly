@@ -13,7 +13,7 @@ final class Webhook implements Delivery {
         $host=strtolower($p['host']);
         if(!in_array($host,$this->allowedHosts,true)||filter_var($host,FILTER_VALIDATE_IP)||!preg_match('/^[a-z0-9][a-z0-9.-]+[a-z0-9]$/D',$host))throw new \DomainException('Callback hostname has not been approved.');
         // Resolve immediately before every request, reject any non-global result, and pin TLS connection to an approved address.
-        $records=dns_get_record($host,DNS_A|DNS_AAAA);
+        $records=@dns_get_record($host,DNS_A|DNS_AAAA);
         if($records===false)throw new \RuntimeException('Callback DNS unavailable.');
         $ips=[];
         foreach($records as $record){

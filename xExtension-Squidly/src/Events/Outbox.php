@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS subscriptions(
  feed INTEGER, category INTEGER, created_us INTEGER NOT NULL, expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS subscriptions_user ON subscriptions(username,expires_at);
+CREATE TABLE IF NOT EXISTS verifications(
+ subscription_id TEXT PRIMARY KEY REFERENCES subscriptions(id) ON DELETE CASCADE,
+ verified_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS candidates(
  username TEXT NOT NULL, article TEXT NOT NULL, feed INTEGER NOT NULL, guid TEXT NOT NULL, observed_us INTEGER NOT NULL,
  PRIMARY KEY(username,article)
@@ -49,15 +53,22 @@ SQL);
         $g=$this->grants->grant($s['grant_id']);
         return $g!==null&&$g['username']===$s['username']&&$s['expires_at']>$now&&Scopes::permit($g['scopes'],Scopes::EVENTS);
     }
-    public function upsert(Principal $p,string $callback,string $secret,?int $feed,?int $category,int $expires,int $nowUs):string{
+    public function verified(Principal $p,string $callback,string $secret,?int $feed,?int $category,int $now):bool{
+        $id=self::id($p,$callback,$feed,$category);
+        $s=$this->run('SELECT s.*,v.verified_at FROM subscriptions s JOIN verifications v ON s.id=v.subscription_id WHERE s.id=?',[$id])->fetch();
+        if($s===false||$s['verified_at']<$now-3600||!$this->active($s,$now))return false;
+        try{return hash_equals(Crypto::decrypt($s['secret'],$this->key),$secret);}catch(\Throwable){return false;}
+    }
+    public function upsert(Principal $p,string $callback,string $secret,?int $feed,?int $category,int $expires,int $nowUs,bool $freshVerification=true):string{
         $p->require(Scopes::EVENTS);
         $g=$this->grants->grant($p->grant);
         if($g===null||$g['username']!==$p->user)throw new \DomainException('Grant is no longer active.');
         $id=self::id($p,$callback,$feed,$category);
-        $this->transaction(function()use($p,$id,$callback,$secret,$feed,$category,$expires,$nowUs){
+        $this->transaction(function()use($p,$id,$callback,$secret,$feed,$category,$expires,$nowUs,$freshVerification){
             $count=(int)$this->run('SELECT count(*) FROM subscriptions WHERE username=? AND expires_at>? AND id<>?',[$p->user,time(),$id])->fetchColumn();
             if($count>=100)throw new \DomainException('Too many active event subscriptions.');
             $this->run('INSERT INTO subscriptions VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET secret=excluded.secret,expires_at=excluded.expires_at',[$id,$p->grant,$p->user,$callback,Crypto::encrypt($secret,$this->key),$feed,$category,$nowUs,$expires]);
+            if($freshVerification)$this->run('INSERT INTO verifications VALUES (?,?) ON CONFLICT(subscription_id) DO UPDATE SET verified_at=excluded.verified_at',[$id,intdiv($nowUs,1000000)]);
         });
         return $id;
     }
@@ -118,16 +129,18 @@ SQL);
                 $status=$out['status'];
             }catch(\Throwable){$status=0;}
             if($status>=200&&$status<300){
-                $this->run('UPDATE deliveries SET delivered=1,lease_until=0,body=? WHERE subscription_id=? AND event_id=?',['{}',$sub,$event]);$sent++;
+                $this->run('UPDATE deliveries SET delivered=1,lease_until=0,body=?,next_at=? WHERE subscription_id=? AND event_id=?',['{}',time(),$sub,$event]);$sent++;
             }elseif($status===410){$this->run('DELETE FROM subscriptions WHERE id=?',[$sub]);$failed++;}
             else{
                 $attempt=(int)$r['attempt']+1;
                 $transient=$status===0||$status===408||$status===429||$status>=500;
                 if($transient&&$attempt<8)$this->run('UPDATE deliveries SET attempt=?,next_at=?,lease_until=0 WHERE subscription_id=? AND event_id=?',[$attempt,time()+min(3600,30*(2**$attempt)),$sub,$event]);
-                else{$this->run('UPDATE deliveries SET delivered=1,lease_until=0,body=? WHERE subscription_id=? AND event_id=?',['{}',$sub,$event]);$failed++;}
+                else{$this->run('UPDATE deliveries SET delivered=1,lease_until=0,body=?,next_at=? WHERE subscription_id=? AND event_id=?',['{}',time(),$sub,$event]);$failed++;}
             }
         }
         $this->run('DELETE FROM subscriptions WHERE expires_at<=?',[time()]);
+        // Candidates expire after 24 hours; keep completed IDs twice as long for deduplication.
+        $this->run('DELETE FROM deliveries WHERE delivered=1 AND next_at<?',[time()-172800]);
         return ['sent'=>$sent,'failed'=>$failed];
     }
 }

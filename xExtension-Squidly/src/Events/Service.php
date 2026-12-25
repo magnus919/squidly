@@ -44,14 +44,18 @@ final class Service {
         $ttl=$params['ttlMs']??86400000;
         if(!is_int($ttl)||$ttl<60000)throw new \InvalidArgumentException('Invalid subscription lifetime.');
         $expires=time()+intdiv(min($ttl,86400000),1000);
+        $cached=$this->outbox->verified($p,$d['url'],$d['secret'],$feed,$category,time());
+        if(!$cached){
         $challenge=bin2hex(random_bytes(24));$challengeId='verify_'.bin2hex(random_bytes(16));
         $body=json_encode(['type'=>'verification','challenge'=>$challenge],JSON_THROW_ON_ERROR);
         // No event metadata is sent until the exact signed challenge is echoed by the approved receiver.
-        $r=$this->delivery->post($d['url'],Webhook::headers($challengeId,$id,$body,$d['secret'],time()),$body);
+        try{$r=$this->delivery->post($d['url'],Webhook::headers($challengeId,$id,$body,$d['secret'],time()),$body);}
+        catch(\Throwable){throw new CallbackError();}
         $returned=json_decode($r['body'],true);
         if($r['status']<200||$r['status']>=300||!is_array($returned)||!is_string($returned['challenge']??null)
             ||!hash_equals($challenge,$returned['challenge']))throw new CallbackError();
-        $id=$this->outbox->upsert($p,$d['url'],$d['secret'],$feed,$category,$expires,(int)(microtime(true)*1000000));
+        }
+        $id=$this->outbox->upsert($p,$d['url'],$d['secret'],$feed,$category,$expires,(int)(microtime(true)*1000000),!$cached);
         return ['id'=>$id,'refreshBefore'=>gmdate(DATE_ATOM,$expires),'cursor'=>null,'truncated'=>false];
     }
     public static function response(Principal $principal,ServerRequestInterface $r,array $rpc):ResponseInterface{
@@ -73,7 +77,7 @@ final class Service {
             };
             if($version==='2026-07-28')$result=(array)$result+['resultType'=>'complete','_meta'=>['io.modelcontextprotocol/serverInfo'=>['name'=>'Squidly','version'=>'0.0.1-dev']]];
             return App::json(['jsonrpc'=>'2.0','id'=>$id,'result'=>$result]);
-        }catch(CallbackError|\RuntimeException $e){return $error(-32015,'Callback verification or event storage failed',400,['reason'=>'challenge_failed']);}
+        }catch(CallbackError $e){return $error(-32015,'Callback verification failed',400,['reason'=>'challenge_failed']);}
         catch(\DomainException|\InvalidArgumentException $e){return $error(-32602,$e->getMessage(),400);}
         catch(\Throwable){return $error(-32603,'Event request could not be completed',500);}
     }
