@@ -51,6 +51,7 @@ The connected assistant can discover tools for reading, organizing saved entries
 - Verification must succeed before data delivery. Signed delivery, idempotent subscription refresh and retry use the subscribed user's grant. If the receiver is temporarily unavailable, the queue is retained and retried on subsequent refreshes. Event expiry is 24 hours; delivered IDs are retained for 48 hours to aid deduplication.
 - If a subscription's delivery queue is full, Squidly keeps draining due work and queues new candidates for other matching subscriptions. It retries the deferred copy on later refreshes while the candidate remains within its retention window.
 - Inspect FreshRSS's own error logs for Squidly diagnostics. A single failed event must not stop FreshRSS refreshing other feeds. The existing user interface and storage remain independent.
+- Open **Squidly connected apps** to see the latest 50 delivery records and counts from up to 2,000 retained records for your account. The view covers 48 hours, with time and size cleanup on refresh. It keeps event and subscription IDs, status, attempt counts and UTC times, including recent history after unsubscribe. HTTP acknowledgment records the receiver response. Assistant invocation is measured separately. This history starts with newly queued events after upgrading.
 - If a user revokes the grant, future queued delivery is blocked and tokens cease to work. Do not manually alter private databases or keys; use the connected-apps screen.
 
 ## Upgrade or revert
