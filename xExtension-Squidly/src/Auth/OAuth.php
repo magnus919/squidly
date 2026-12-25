@@ -83,6 +83,32 @@ final class OAuth {
             return $e->generateHttpResponse(new Response())->withHeader('Cache-Control','no-store');
         }
     }
+    public function revoke(ServerRequestInterface $request): ResponseInterface {
+        $b=$request->getParsedBody();
+        if (!is_array($b)||!is_string($b['token']??null)||strlen($b['token'])>8192) return OAuthServerException::invalidRequest('token')->generateHttpResponse(new Response());
+        $client=$b['client_id']??null;$secret=$b['client_secret']??null;
+        if($request->hasHeader('Authorization')){
+            if($client!==null||$secret!==null||!preg_match('/^Basic ([A-Za-z0-9+\/]+=*)$/iD',$request->getHeaderLine('Authorization'),$m))
+                return OAuthServerException::invalidClient($request)->generateHttpResponse(new Response());
+            $raw=base64_decode($m[1],true);
+            if($raw===false||!str_contains($raw,':'))return OAuthServerException::invalidClient($request)->generateHttpResponse(new Response());
+            [$client,$secret]=array_map('urldecode',explode(':',$raw,2));
+        }
+        if(!is_string($client)||($secret!==null&&!is_string($secret))||!$this->repo->validateClient($client,$secret,'refresh_token'))
+            return OAuthServerException::invalidClient($request)->generateHttpResponse(new Response());
+        $token=$b['token'];
+        $row=$this->store->tokenRecord('access',$token);
+        if($row===null){
+            try {
+                $decoded=json_decode(\Defuse\Crypto\Crypto::decrypt($token,KeyMaterial::load($this->settings->dataDir)->encryptionKey),true,flags:JSON_THROW_ON_ERROR);
+                if(is_array($decoded)&&($decoded['client_id']??null)===$client&&is_string($decoded['refresh_token_id']??null))
+                    $row=$this->store->tokenRecord('refresh',$decoded['refresh_token_id']);
+            }catch(\Throwable){ /* Unknown or invalid token: RFC 7009 returns success. */ }
+        }
+        if($row!==null&&($g=$this->store->grant($row['grant_id']))!==null&&$g['client_id']===$client&&$g['resource']===$this->settings->resource)
+            $this->store->revokeGrant($g['username'],$g['id']);
+        return new Response(200,['Cache-Control'=>'no-store']);
+    }
     public function authenticate(ServerRequestInterface $request): ?Principal {
         if (!preg_match('/^Bearer ([A-Za-z0-9_-]{32,512})$/iD',$request->getHeaderLine('Authorization'),$m)) return null;
         $p=$this->store->authorize($m[1],$this->settings->resource,time());

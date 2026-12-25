@@ -1,0 +1,136 @@
+<?php
+declare(strict_types=1);
+require '/var/www/FreshRSS/constants.php';
+require LIB_PATH.'/lib_rss.php';
+require FRESHRSS_PATH.'/extensions/xExtension-Squidly/vendor/autoload.php';
+use Squidly\App;
+use Squidly\Auth\{KeyMaterial,Scopes};
+use Squidly\Reader\Reader;
+use Squidly\Events\{Outbox,Service,Delivery};
+use Nyholm\Psr7\ServerRequest;
+
+function check(bool $v,string $name):void{if(!$v)throw new RuntimeException($name);echo "PASS $name\n";}
+function fails(callable $f,string $name):void{try{$f();}catch(Throwable){check(true,$name);return;}throw new RuntimeException("Expected failure: $name");}
+Minz_Session::init('FreshRSS',volatile:true);
+FreshRSS_Context::initSystem();
+Minz_Translate::init();
+
+function seed(string $user,string $id,string $title):array{
+    FreshRSS_Context::initUser($user);
+    $cats=FreshRSS_Factory::createCategoryDao($user);$cat=$cats->getDefault();
+    if($cat===null)throw new RuntimeException('Test default category missing');
+    $feed=new FreshRSS_Feed('https://example.test/'.$user.'.rss',false);
+    $feed->_categoryId($cat->id());$feed->_name($user.' feed');
+    $feedId=FreshRSS_Factory::createFeedDao($user)->addFeedObject($feed);
+    if(!$feedId)throw new RuntimeException('Unable to seed feed');
+    $entry=new FreshRSS_Entry($feedId,'guid-'.$id,$title,'Test author','<p>Test body</p><script>not content</script>','https://example.test/articles/'.$id,time());
+    $entry->_id($id);
+    $e=FreshRSS_Factory::createEntryDao($user);
+    if(!$e->addEntry($entry->toArray(),false))throw new RuntimeException('Unable to seed article');
+    $tag=new FreshRSS_Tag('Reading');$tagId=FreshRSS_Factory::createTagDao($user)->addTagObject($tag);
+    return [$feedId,$tagId];
+}
+
+$aId='1730000000000000';$bId='1730000000000001';
+[$feedA,$labelA]=seed('alice',$aId,'Alice private article');[$feedB]=seed('bob',$bId,'Bob private article');
+$settings=App::settings();KeyMaterial::initialize($settings->dataDir);
+$store=App::store();$store->register('integration-client','Test only','https://client.example.test/callback');
+$aGrant=$store->createGrant('alice','integration-client',$settings->resource,Scopes::ALL,time());
+$bGrant=$store->createGrant('bob','integration-client',$settings->resource,[Scopes::READ],time());
+$aToken=bin2hex(random_bytes(40));$bToken=bin2hex(random_bytes(40));
+$store->putToken('access',$aToken,$aGrant,Scopes::ALL,time()+600);
+$store->putToken('access',$bToken,$bGrant,[Scopes::READ],time()+600);
+$a=$store->authorize($aToken,$settings->resource,time());$b=$store->authorize($bToken,$settings->resource,time());
+$reader=new Reader($a);
+check(count($reader->listFeeds()['feeds'])===1,'Alice owns one feed');
+check($reader->search(unread:true)['articles'][0]['id']===$aId,'Alice unread scoped');
+check($reader->getArticle($aId)['text']==='Test body','saved HTML strips scripts/tags');
+fails(fn()=>$reader->getArticle($bId),'Alice cannot fetch Bob article');
+check($reader->setStar($aId,true)['starred']===true,'star update');
+check($reader->setRead($aId,true)['read']===true,'read update');
+check($reader->setLabel($aId,$labelA,true)['attached']===true,'label update');
+check(count($reader->getArticle($aId)['labels'])===1,'article shows attached label');
+$readerB=new Reader($b);
+check($readerB->search()['articles'][0]['id']===$bId,'Bob reader scoped');
+fails(fn()=>$readerB->setRead($bId,true),'read-only token cannot change reading state');
+fails(fn()=>$readerB->getArticle($aId),'Bob cannot fetch Alice article');
+
+function rpc(string $token,string $method,array $params, string $version='2025-06-18'):array{
+    $s=App::settings();
+    $headers=['Host'=>$s->host,'Authorization'=>'Bearer '.$token,'Content-Type'=>'application/json','Accept'=>'application/json, text/event-stream','MCP-Protocol-Version'=>$version];
+    if($version==='2026-07-28'){
+        $params['_meta']=['io.modelcontextprotocol/protocolVersion'=>$version,'io.modelcontextprotocol/clientCapabilities'=>(object)[]];
+        $headers['Mcp-Method']=$method;if(isset($params['name']))$headers['Mcp-Name']=$params['name'];
+    }
+    $req=new ServerRequest('POST',$s->resource,$headers,json_encode(['jsonrpc'=>'2.0','id'=>1,'method'=>$method,'params'=>(object)$params],JSON_THROW_ON_ERROR));
+    $r=App::api($req);
+    if($r->getStatusCode()!==200)throw new RuntimeException('SDK HTTP '.$r->getStatusCode().': '.substr((string)$r->getBody(),0,1000));
+    $body=(string)$r->getBody();
+    // Handshake transport may return an SSE event.
+    if(str_starts_with($r->getHeaderLine('Content-Type'),'text/event-stream')){
+        foreach(explode("\n",$body) as $l)if(str_starts_with($l,'data: ')){$body=substr($l,6);break;}
+    }
+    $data=json_decode($body,true,flags:JSON_THROW_ON_ERROR);
+    if(isset($data['error']))throw new RuntimeException(json_encode($data['error']));
+    return $data['result'];
+}
+$init=rpc($aToken,'initialize',['protocolVersion'=>'2025-06-18','capabilities'=>(object)[],'clientInfo'=>['name'=>'test','version'=>'1']]);
+check(isset($init['capabilities']['tools']),'legacy initialize');
+check(isset($init['capabilities']['events']),'legacy event capability');
+$tools=rpc($aToken,'tools/list',[])['tools'];
+check(in_array('set_read',array_column($tools,'name'),true),'legacy scoped tools listed');
+$t=rpc($bToken,'tools/list',[])['tools'];
+check(!in_array('set_read',array_column($t,'name'),true),'read-only client sees no mutation tools');
+$call=rpc($bToken,'tools/call',['name'=>'get_article','arguments'=>['id'=>$bId]]);
+check(($call['structuredContent']['id']??null)===$bId&&!($call['isError']??false),'legacy SDK tool retrieves scoped entry');
+$modern=rpc($aToken,'server/discover',[],'2026-07-28');
+check(isset($modern['capabilities']['tools']),'modern discovery');
+check(isset($modern['capabilities']['events']),'modern event capability');
+$mcall=rpc($aToken,'tools/call',['name'=>'get_article','arguments'=>['id'=>$aId]],'2026-07-28');
+check(($mcall['structuredContent']['id']??null)===$aId,'modern SDK tool retrieves owned entry');
+$r=App::api(new ServerRequest('POST',$settings->resource,['Host'=>$settings->host,'Content-Type'=>'application/json'],'{}'));
+check($r->getStatusCode()===401&&str_contains($r->getHeaderLine('WWW-Authenticate'),'resource_metadata'),'anonymous MCP challenges with resource discovery');
+$catalogue=rpc($aToken,'events/list',[],'2026-07-28');
+check(($catalogue['events'][0]['name']??null)==='article.created','event catalogue');
+$reader=new Reader($a);
+$category=$reader->createCategory('Research');
+check($category['created']===true,'category creation');
+check($reader->createCategory('Research')['created']===false,'category creation idempotent');
+check($reader->renameCategory($category['id'],'New research')['name']==='New research','category rename');
+check($reader->moveFeed($feedA,$category['id'])['category_id']===$category['id'],'move owned feed');
+check($reader->renameFeed($feedA,'Renamed feed')['name']==='Renamed feed','rename owned feed');
+fails(fn()=>$reader->removeCategory($category['id']),'nonempty category cannot be removed');
+$label=$reader->createLabel('Later');
+check($label['created']===true,'label created');
+check($reader->renameLabel($label['id'],'Read later')['name']==='Read later','label renamed');
+check($reader->removeLabel($label['id'])['exists']===false,'label removed');
+fails(fn()=>$readerB->createCategory('Forbidden'),'read-only principal cannot create category');
+$transport=new class implements Delivery {
+    public array $messages=[];
+    public function post(string $url,array $headers,string $body):array {
+        $parsed=json_decode($body,true,flags:JSON_THROW_ON_ERROR);
+        $this->messages[]=[$headers,$parsed];
+        return ['status'=>200,'body'=>json_encode(isset($parsed['challenge'])?['challenge'=>$parsed['challenge']]:[])];
+    }
+};
+$outbox=new Outbox($settings->dataDir,$store);
+$service=new Service($outbox,$transport);
+$subscription=['name'=>'article.created','arguments'=>['feed_id'=>$feedA],'delivery'=>['mode'=>'webhook','url'=>'https://receiver.example.test/events','secret'=>'whsec_'.base64_encode(random_bytes(32))]];
+$sub=$service->subscription($a,$subscription,false);
+check(str_starts_with($sub['id'],'sub_'),'verified event subscription');
+$now=(int)(microtime(true)*1000000);
+$outbox->stage('alice',$aId,$feedA,'guid-'.$aId,$now);
+check(count($outbox->candidates('alice'))===1,'event candidate staged');
+check($outbox->process('alice',$transport)['sent']===0,'no delivery before commit check');
+$candidate=$outbox->candidates('alice')[0];
+check($outbox->enqueue($candidate,$category['id'],'Alice private article',time())===1,'event committed to outbox');
+check($outbox->enqueue($candidate,$category['id'],'Alice private article',time())===0,'duplicate event deduplicated');
+$outbox=new Outbox($settings->dataDir,$store);
+check($outbox->process('bob',$transport)['sent']===0,'Bob cannot deliver Alice events');
+check($outbox->process('alice',$transport)['sent']===1,'durable event delivered');
+check($transport->messages[1][1]['data']['article_id']===$aId,'event carries expected minimal metadata');
+check($outbox->process('alice',$transport)['sent']===0,'event is not replayed after success');
+$service->subscription($a,$subscription,true);
+check($reader->unsubscribe($feedA)['subscribed']===false,'remove owned subscription');
+check($reader->removeCategory($category['id'])['exists']===false,'empty category removed');
+echo "FreshRSS and MCP integration passed.\n";
