@@ -213,6 +213,60 @@ $db->exec("UPDATE delivery_history SET updated_at=0 WHERE state='canceled'");
 $outbox->process('alice',$transport);
 check((int)$db->query("SELECT count(*) FROM delivery_history WHERE state='canceled'")->fetchColumn()===0,'old delivery history is removed during processing');
 
+// Reconcile a burst against receiver observations, independently of outbox status.
+$receiver=new class implements Delivery {
+    public array $attempts=[];
+    public array $acknowledged=[];
+    public function post(string $url,array $headers,string $body):array {
+        $message=json_decode($body,true,flags:JSON_THROW_ON_ERROR);
+        if(isset($message['challenge']))return ['status'=>200,'body'=>json_encode(['challenge'=>$message['challenge']])];
+        $event=$message['eventId'];
+        $this->attempts[$event]=($this->attempts[$event]??0)+1;
+        if(count($this->attempts)===1&&$this->attempts[$event]===1)return ['status'=>503,'body'=>''];
+        $this->acknowledged[]=$event;
+        return ['status'=>200,'body'=>''];
+    }
+};
+$burstService=new Service($outbox,$receiver);
+$burstFeed=$burstService->subscription($a,$subscription,false)['id'];
+$categorySubscription=$otherSubscription;
+$categorySubscription['arguments']=['category_id'=>$category['id']];
+$burstCategory=$burstService->subscription($a,$categorySubscription,false)['id'];
+$unmatchedSubscription=$otherSubscription;
+$unmatchedSubscription['arguments']=['category_id'=>FreshRSS_Factory::createCategoryDao('alice')->getDefault()->id()];
+$burstService->subscription($a,$unmatchedSubscription,false);
+
+$expected=[];
+for($i=0;$i<30;$i++){
+    $id=(string)(1730000000000100+$i);
+    $entry=new FreshRSS_Entry($feedA,'burst-'.$id,'Burst article '.$i,'Fixture author','<p>Fixture body</p>','https://example.test/burst/'.$id,time());
+    $entry->_id($id);$entry->_isUpdated(false);
+    $staged=Minz_ExtensionManager::callHook(Minz_HookType::EntryBeforeInsert,$entry);
+    check($staged instanceof FreshRSS_Entry&&$entryDao->addEntry($staged->toArray(),false)===true,'burst entry committed');
+    foreach([$burstFeed,$burstCategory] as $idForSubscription)$expected[]='evt_'.hash('sha256',$idForSubscription.'|'.$id);
+    if($i<3)$burstService->flushCommitted('alice');
+}
+$update=$entryDao->searchById('1730000000000100');
+$update->_isUpdated(true);
+$beforeUpdate=count($outbox->candidates('alice'));
+Minz_ExtensionManager::callHook(Minz_HookType::EntryBeforeInsert,$update);
+check(count($outbox->candidates('alice'))===$beforeUpdate,'existing article update does not stage another event');
+$outbox->stage('alice','1730000000000999',$feedA,'uncommitted',(int)(microtime(true)*1000000));
+check($burstService->flushCommitted('bob')['sent']===0,'another account cannot drain the burst');
+for($i=0;$i<8;$i++){
+    // Advance the retry schedule explicitly instead of sleeping in CI.
+    $db->exec('UPDATE deliveries SET next_at=0 WHERE delivered=0 AND attempt>0');
+    $burstService->flushCommitted('alice');
+}
+$acknowledged=$receiver->acknowledged;
+sort($expected);sort($acknowledged);
+check($acknowledged===$expected,'exactly 60 matching burst event IDs acknowledged across two filters');
+check(array_sum($receiver->attempts)===61,'one transient failure produces one additional transport attempt');
+check(count($outbox->candidates('alice'))===1,'only the uncommitted candidate remains');
+check($burstService->flushCommitted('alice')['sent']===0,'repeat flush emits no additional event');
+foreach([$subscription,$categorySubscription,$unmatchedSubscription] as $registered){
+    $burstService->subscription($a,$registered,true);
+}
 check($reader->unsubscribe($feedA)['subscribed']===false,'remove owned subscription');
 check($reader->removeCategory($category['id'])['exists']===false,'empty category removed');
 echo "FreshRSS and MCP integration passed.\n";
