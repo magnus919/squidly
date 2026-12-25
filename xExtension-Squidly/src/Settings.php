@@ -54,7 +54,7 @@ final readonly class Settings {
             'bearer_methods_supported' => ['header'], 'scopes_supported' => Auth\Scopes::ALL];
     }
 
-    public function authorizationMetadata(): array {
+    public function authorizationMetadata(bool $cimd=false): array {
         return [
             'issuer' => $this->issuer, 'authorization_endpoint' => $this->authorize,
             'token_endpoint' => $this->token, 'revocation_endpoint' => $this->revoke,
@@ -63,6 +63,6 @@ final readonly class Settings {
             'revocation_endpoint_auth_methods_supported' => ['none', 'client_secret_basic', 'client_secret_post'],
             'code_challenge_methods_supported' => ['S256'], 'authorization_response_iss_parameter_supported' => true,
             'scopes_supported' => Auth\Scopes::ALL,
-        ];
+        ]+($cimd?['client_id_metadata_document_supported'=>true]:[]);
     }
 }

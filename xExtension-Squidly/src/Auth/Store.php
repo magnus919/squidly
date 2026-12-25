@@ -73,6 +73,13 @@ SQL);
         $this->run('INSERT INTO clients(id,name,redirect_uri,secret_hash,enabled) VALUES (?,?,?,?,1)',
             [$id,$name,$redirect,$secret === null ? null : password_hash($secret, PASSWORD_DEFAULT)]);
     }
+    /** Explicit administrator registration after verifying the official CIMD document. */
+    public function registerChatGpt(array $metadata): void {
+        ChatGptClient::validate($metadata);
+        $this->run('INSERT INTO clients(id,name,redirect_uri,secret_hash,enabled) VALUES (?,?,?,NULL,1) ON CONFLICT(id) DO NOTHING',
+            [ChatGptClient::ID,'ChatGPT',ChatGptClient::REDIRECT]);
+    }
+    public function supportsCimd(): bool {return $this->client(ChatGptClient::ID)!==null;}
     public function client(string $id): ?array {
         return $this->one('SELECT * FROM clients WHERE id=? AND enabled=1', [$id]);
     }

@@ -5,7 +5,7 @@ declare(strict_types=1);
 require '/var/www/FreshRSS/constants.php';
 require FRESHRSS_PATH.'/extensions/xExtension-Squidly/vendor/autoload.php';
 use Squidly\Settings;
-use Squidly\Auth\{Scopes,Store};
+use Squidly\Auth\{Scopes,Store,ChatGptClient};
 function check(bool $v,string $name):void{if(!$v)throw new RuntimeException($name);echo "PASS HTTP $name\n";}
 function request($c,string $url,array|string|null $form=null,array $headers=[]):array{
     $responseHeaders=[];
@@ -28,12 +28,16 @@ function location(array $r,Settings $s):string{
 }
 $s=new Settings('https://rss.example.test',DATA_PATH.'/squidly');
 $verifier=bin2hex(random_bytes(32));$challenge=rtrim(strtr(base64_encode(hash('sha256',$verifier,true)),'+/','-_'),'=');
-$store=new Store($s->dataDir);$store->register('browser-fixture-client','Browser fixture client','https://client.example.test/callback');
-$q=['response_type'=>'code','client_id'=>'browser-fixture-client','redirect_uri'=>'https://client.example.test/callback','scope'=>Scopes::READ,'state'=>'synthetic-state','code_challenge'=>$challenge,'code_challenge_method'=>'S256','resource'=>$s->resource];
+$store=new Store($s->dataDir);
+$store->registerChatGpt(['client_id'=>ChatGptClient::ID,'redirect_uris'=>[ChatGptClient::REDIRECT],'token_endpoint_auth_methods_supported'=>['none','private_key_jwt'],'grant_types'=>['authorization_code','refresh_token'],'response_types'=>['code']]);
+check($store->supportsCimd(),'verified official metadata enables CIMD');
+
+$q=['response_type'=>'code','client_id'=>ChatGptClient::ID,'redirect_uri'=>ChatGptClient::REDIRECT,'scope'=>Scopes::READ,'state'=>'synthetic-state','code_challenge'=>$challenge,'code_challenge_method'=>'S256','resource'=>$s->resource];
 $url=$s->authorize.'&'.http_build_query($q);
 $c=client();
 $r=request($c,$s->resource);check($r['status']===401,'anonymous resource protected');
 $r=request($c,$s->metadata);check($r['status']===200&&json_decode($r['body'],true)['resource']===$s->resource,'resource discovery via native API hook');
+$r=request($c,$s->resource.'&route=issuer');check($r['status']===200&&json_decode($r['body'],true)['client_id_metadata_document_supported']===true,'issuer advertises automatic client metadata');
 $r=request($c,$url);
 check(in_array($r['status'],[302,303],true),'anonymous authorization redirects to FreshRSS login');
 // A fresh cookie jar avoids curl interpreting FreshRSS's legacy-cookie deletion at the wrong default path.
@@ -44,7 +48,7 @@ check(in_array($r['status'],[302,303],true),'native form login accepted');
 $r=request($c,location($r,$s));$f=fields($r['body']);
 check($r['status']===200&&str_contains($r['body'],'Connect to Squidly')&&isset($f['_csrf'],$f['nonce']),'logged-in account sees consent');
 $r=request($c,$s->authorize,['decision'=>'allow','_csrf'=>$f['_csrf'],'nonce'=>$f['nonce']]);
-check(in_array($r['status'],[302,303],true)&&str_starts_with($r['headers']['location']??'','https://client.example.test/callback?'),'consent returns registered client redirect');
+check(in_array($r['status'],[302,303],true)&&str_starts_with($r['headers']['location']??'',ChatGptClient::REDIRECT.'?'),'consent returns registered client redirect');
 parse_str(parse_url($r['headers']['location'],PHP_URL_QUERY),$reply);
 check(($reply['state']??null)===$q['state']&&($reply['iss']??null)===$s->issuer&&isset($reply['code']),'consent returns code, state and issuer');
 $form=['grant_type'=>'authorization_code','code'=>$reply['code'],'redirect_uri'=>$q['redirect_uri'],'client_id'=>$q['client_id'],'code_verifier'=>$verifier,'resource'=>$s->resource];
@@ -57,9 +61,9 @@ $r=request(client(),$s->token,['grant_type'=>'refresh_token','refresh_token'=>$t
 $renewed=json_decode($r['body'],true);
 check($r['status']===200&&isset($renewed['access_token'],$renewed['refresh_token']),'real HTTP renewable authorization');
 $r=request($c,$s->base.'/i/?c=squidly&a=account');
-check($r['status']===200&&str_contains($r['body'],'Squidly connected apps')&&str_contains($r['body'],'Browser fixture client'),'native connected-apps view');
+check($r['status']===200&&str_contains($r['body'],'Squidly connected apps')&&str_contains($r['body'],'ChatGPT'),'native connected-apps view');
 $doc=new DOMDocument();libxml_use_internal_errors(true);$doc->loadHTML($r['body']);$f=[];
-foreach($doc->getElementsByTagName('li') as $li){if(str_contains($li->textContent,'Browser fixture client')){$f=fields($doc->saveHTML($li));break;}}
+foreach($doc->getElementsByTagName('li') as $li){if(str_contains($li->textContent,'ChatGPT')){$f=fields($doc->saveHTML($li));break;}}
 check(isset($f['_csrf'],$f['grant']),'revocation control rendered for exact grant');
 $r=request($c,$s->base.'/i/?c=squidly&a=account',['_csrf'=>$f['_csrf'],'grant'=>$f['grant']]);
 check($r['status']===303,'connected app revocation accepted');

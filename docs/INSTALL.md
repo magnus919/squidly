@@ -37,6 +37,9 @@ The stable ChatGPT redirect above is applicable only when the connection's actua
 
 ## Connect an assistant
 
+For ChatGPT's automatic OAuth client discovery, run the setup command as the service account with `--register-chatgpt-cimd` and a fresh `--discovery-file` path. This explicitly retrieves the stable [OpenAI client metadata document](https://chatgpt.com/oauth/client.json) over verified HTTPS, checks the exact client ID, redirect URI and supported public-client/PKCE method, and registers only that identity. Republish the issuer metadata file at the existing dedicated well-known URL. It now advertises CIMD, so the custom MCP server can be added by URL without a client secret or manual client ID. Generic untrusted metadata URLs and open dynamic registration are not enabled.
+
+
 In ChatGPT, add a custom remote MCP server using the canonical MCP URL and OAuth with provided client ID (public client, no client secret). Select the registered ID. The server advertises authorization and token URLs and PKCE. Confirm that the client displays the same redirect URI registered in step 5. Sign into your existing FreshRSS account and review the requested scopes on the native Squidly consent screen; only approve the access you intend.
 
 The connected assistant can discover tools for reading, organizing saved entries, managing subscriptions and (when enabled and consented) monitoring new articles. Use the FreshRSS configuration menu's **Squidly connected apps** to remove a grant. Use separate client registrations and grants for distinct assistants as appropriate.

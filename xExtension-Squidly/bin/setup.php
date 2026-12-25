@@ -3,8 +3,8 @@ declare(strict_types=1);
 if(PHP_SAPI!=='cli')exit(1);
 require dirname(__DIR__).'/vendor/autoload.php';
 use Squidly\Settings;
-use Squidly\Auth\{Store,KeyMaterial};
-$options=getopt('', ['base-url:','data-dir:','client-id::','name::','redirect-uri::','discovery-file::','persist-settings','event-callback-hosts::']);
+use Squidly\Auth\{Store,KeyMaterial,ChatGptClient};
+$options=getopt('', ['base-url:','data-dir:','client-id::','name::','redirect-uri::','discovery-file::','persist-settings','event-callback-hosts::','register-chatgpt-cimd']);
 try{
     $s=new Settings((string)($options['base-url']??''),(string)($options['data-dir']??''));
     if($s->dataDir===''||$s->dataDir[0]!=='/')throw new InvalidArgumentException('Provide an absolute private data directory.');
@@ -18,6 +18,10 @@ try{
         $json=json_encode(['public_base_url'=>$s->base,'event_callback_hosts'=>$hosts],JSON_THROW_ON_ERROR|JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES);
         $old=umask(0077);try{$h=fopen($file,'xb');if(!$h||fwrite($h,$json)!==strlen($json))throw new RuntimeException('Unable to persist private settings.');fclose($h);chmod($file,0600);}finally{umask($old);}
     }
+    if(array_key_exists('register-chatgpt-cimd',$options)){
+        $store->registerChatGpt(ChatGptClient::fetch());
+        echo "Registered verified ChatGPT client metadata document\n";
+    }
     if(isset($options['client-id'])){
         $id=(string)$options['client-id'];$name=(string)($options['name']??'');$redirect=(string)($options['redirect-uri']??'');
         $store->register($id,$name,$redirect); // public client, PKCE required
@@ -26,7 +30,7 @@ try{
     if(isset($options['discovery-file'])){
         $p=(string)$options['discovery-file'];
         if($p===''||$p[0]!=='/'||is_link($p)||file_exists($p))throw new InvalidArgumentException('Specify a new absolute discovery metadata path; existing files are not overwritten.');
-        $out=json_encode($s->authorizationMetadata(),JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR);
+        $out=json_encode($s->authorizationMetadata($store->supportsCimd()),JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR);
         $h=fopen($p,'xb');if(!$h||fwrite($h,$out)!==strlen($out))throw new RuntimeException('Could not publish metadata.');
         fclose($h);chmod($p,0644);
     }

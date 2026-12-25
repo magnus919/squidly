@@ -53,7 +53,7 @@ final class App {
             return $request->getMethod()==='GET'?self::json($settings->protectedResource()):self::json(['error'=>'Method not allowed'],405,['Allow'=>'GET']);
         }
         if($route==='issuer'){
-            return $request->getMethod()==='GET'?self::json($settings->authorizationMetadata()):self::json(['error'=>'Method not allowed'],405,['Allow'=>'GET']);
+            return $request->getMethod()==='GET'?self::json($settings->authorizationMetadata(self::store()->supportsCimd())):self::json(['error'=>'Method not allowed'],405,['Allow'=>'GET']);
         }
         if($route==='token'){
             if($request->getMethod()!=='POST')return self::json(['error'=>'Method not allowed'],405,['Allow'=>'POST']);
