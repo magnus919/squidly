@@ -70,9 +70,18 @@ if (($argv[1] ?? null) === 'prepare') {
     exit;
 }
 
-if (($argv[1] ?? null) !== 'resume') throw new InvalidArgumentException('Use prepare or resume.');
+$phase = $argv[1] ?? null;
+if (!in_array($phase, ['resume','rollback'], true)) throw new InvalidArgumentException('Use prepare, resume or rollback.');
 $fixture = json_decode(file_get_contents($fixtureFile), true, flags:JSON_THROW_ON_ERROR);
-unlink($fixtureFile);
+if ($phase === 'rollback') {
+    verify($store->authorize($fixture['token'], $settings->resource, time()) === null, 'extension rollback preserves revocation');
+    verify(FreshRSS_Factory::createEntryDao('alice')->searchById($fixture['id'])?->id() === $fixture['id'],
+        'extension rollback preserves the FreshRSS article');
+    verify($outbox->process('alice', $receiver)['sent'] === 0 && $receiver->received === [],
+        'rolled-back extension cannot deliver revoked work');
+    unlink($fixtureFile);
+    exit;
+}
 $principal = $store->authorize($fixture['token'], $settings->resource, time());
 verify($principal?->user === 'alice', 'replacement container authorizes the existing grant');
 verify((new Reader($principal))->getArticle($fixture['id'])['id'] === $fixture['id'], 'replacement container reads persisted article');

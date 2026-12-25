@@ -25,6 +25,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.4'
@@ -32,16 +34,21 @@ jobs:
           coverage: none
       - run: sh scripts/package.sh dist
       - run: docker run --rm --network none -v "$PWD":/work:ro --entrypoint sh freshrss/freshrss:1.31.1@sha256:53369190b19f3df7a1eff4fbc950b32fb4adf38562869161ce4d6311c9d00c43 -c 'mkdir /tmp/package; tar -xzf /work/dist/squidly.tar.gz -C /tmp/package; export SQUIDLY_TEST_EXTENSION_DIR=/tmp/package/xExtension-Squidly; sh /work/tests/run-freshrss-integration.sh && sh /work/tests/run-http-fixture.sh'
-      - name: Recreate FreshRSS with persisted data
+      - name: Rehearse upgrade and rollback with persisted FreshRSS data
         run: |
+          baseline="$RUNNER_TEMP/squidly-upgrade-baseline"
+          mkdir "$baseline"
+          # Last main commit before delivery history added its SQLite schema.
+          git archive 41761ab27c2634df4cdb621a4e15ae12a5a078fe | tar -xf - -C "$baseline"
+          sh "$baseline/scripts/package.sh" "$PWD/dist/baseline"
           volume="$(docker volume create)"
           trap 'docker volume rm "$volume"' EXIT
           image='freshrss/freshrss:1.31.1@sha256:53369190b19f3df7a1eff4fbc950b32fb4adf38562869161ce4d6311c9d00c43'
           docker run --rm --network none -v "$PWD":/work:ro -v "$volume":/var/www/FreshRSS/data --entrypoint sh "$image" -ec '
             mkdir /tmp/package
-            tar -xzf /work/dist/squidly.tar.gz -C /tmp/package
+            tar -xzf /work/dist/baseline/squidly.tar.gz -C /tmp/package
             export SQUIDLY_TEST_EXTENSION_DIR=/tmp/package/xExtension-Squidly
-            sh /work/tests/run-freshrss-integration.sh
+            sh /work/tests/run-freshrss-integration.sh --install-only
             export SQUIDLY_PUBLIC_BASE_URL=https://rss.example.test SQUIDLY_EVENT_CALLBACK_HOSTS=receiver.example.test
             php /work/tests/event-recovery.php prepare
           '
@@ -49,6 +56,12 @@ jobs:
             tar -xzf /work/dist/squidly.tar.gz -C /var/www/FreshRSS/extensions
             export SQUIDLY_PUBLIC_BASE_URL=https://rss.example.test SQUIDLY_EVENT_CALLBACK_HOSTS=receiver.example.test
             php /work/tests/event-recovery.php resume
+          '
+
+          docker run --rm --network none -v "$PWD":/work:ro -v "$volume":/var/www/FreshRSS/data --entrypoint sh "$image" -ec '
+            tar -xzf /work/dist/baseline/squidly.tar.gz -C /var/www/FreshRSS/extensions
+            export SQUIDLY_PUBLIC_BASE_URL=https://rss.example.test SQUIDLY_EVENT_CALLBACK_HOSTS=receiver.example.test
+            php /work/tests/event-recovery.php rollback
           '
   browser-ui:
     runs-on: ubuntu-latest
