@@ -1,0 +1,30 @@
+# Event delivery acceptance
+
+## Controlled measurements
+
+The packaged FreshRSS 1.31.1 integration job prints `LATENCY` and `NATIVE_LATENCY` records. Each record gives the sample count, p50, p95, and maximum in milliseconds. Use a single run when comparing the stages and keep sequential, burst, and retried samples separate.
+
+| Fixture | Interval | Samples | p50 | p95 | Max |
+|---|---|---:|---:|---:|---:|
+| Sequential | Commit to durable queue | 5 | 0.4 | 0.5 | 0.5 |
+| Sequential | Queue to send attempt | 5 | 2 | 3 | 3 |
+| Burst | Commit to durable queue | 54 | 53.9 | 67.2 | 68.3 |
+| Burst | Queue to send attempt | 54 | 23 | 52 | 61 |
+| Signed WebSub | Push start to refresh return | 4 | 14.9 | 55.6 | 55.6 |
+| Native poll | Fixture publication to refresh return | 4 | 10.7 | 26.5 | 26.5 |
+
+The [stage timing run](https://github.com/magnus919/squidly/actions/runs/51731448133/job/159921197485) uses a recording receiver. The [native timing run](https://github.com/magnus919/squidly/actions/runs/51732041543/job/159923107315) uses an isolated receiver address that cannot be reached and confirms that the first delivery attempt occurs before refresh returns. The native poll starts immediately after the fixture publishes. On a deployed server the polling interval adds a separate publication-to-ingestion delay. WebSub has a separate publisher-to-hub and hub-to-FreshRSS interval. Neither fixture measures a real assistant wake.
+
+FreshRSS temporarily switches off browser authentication within its WebSub handler. Squidly now checks the persisted installation policy in that refresh context and attempts eligible queued deliveries after the signed push commits. This removes a path that could defer the attempt until another refresh. The cause of the roughly 110-second event-to-Dot receipt interval recorded in the [initial live test](https://github.com/magnus919/squidly/pull/1) remains open.
+
+## Live acceptance procedure
+
+Use an explicitly approved FreshRSS staging instance, test account, and ChatGPT connector with a non-sensitive public feed. Record the package commit and instance version. Confirm the packaged CI matrix and the upgrade and rollback rehearsal before deploying the candidate to staging.
+
+1. Connect through native OAuth and record the subscribed filter and initial subscription identifier. Use a second isolated test account when checking visibility.
+2. Observe sequential entries and a short burst for WebSub and ordinary polling. Use a second feed or category as a negative control. Record publication, commit or first observation, queue time, send attempt, HTTP acknowledgment, and the assistant-side receipt or wake when observable. Use UTC and reconcile by stable event ID. Record any client batching or rate limits alongside the counts.
+3. Reconcile matching committed entries with unique acknowledged IDs and assistant receipts. Report missing, unexpected, retried, duplicate-attempt, and terminal events. Calculate sample count, p50, p95, and maximum per observed stage. Record unobservable stages as unknown.
+4. Confirm ordinary OAuth renewal and subscription renewal on the same approved connection. Observe whether renewal preserves one logical subscription. Separately restart staging with pending work and verify recovery. Check documented container recreation with the persistent data volume if the staging configuration permits it.
+5. Revoke a grant or let a test subscription expire with pending work. Confirm delivery stops, then reconnect with fresh consent and check that only the new grant can read or subscribe. Clean up the fixture connections and record the final state.
+
+Keep the live release gates open if receiver acknowledgment, assistant receipt, or recovery cannot be verified. For troubleshooting, see [Connected Apps diagnostics](INSTALL.md#events-and-diagnostics).

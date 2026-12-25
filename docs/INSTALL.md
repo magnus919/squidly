@@ -54,6 +54,8 @@ The connected assistant can discover tools for reading, organizing saved entries
 - Open **Squidly connected apps** to see the latest 50 delivery records and counts from up to 2,000 retained records for your account. The view covers 48 hours, with time and size cleanup on refresh. It keeps event and subscription IDs, status, attempt counts and UTC times, including recent history after unsubscribe. HTTP acknowledgment records the receiver response. Assistant invocation is measured separately. This history starts with newly queued events after upgrading.
 - If a user revokes the grant, future queued delivery is blocked and tokens cease to work. Do not manually alter private databases or keys; use the connected-apps screen.
 
+See [event delivery acceptance](EVENT-ACCEPTANCE.md) for measured fixture timings and the staging verification procedure.
+
 ## Upgrade or revert
 
 Keep the previous extension directory and backed-up private data. Pause refresh, replace only the extension directory, preserve the data directory and environment, then re-enable and rerun the health checks. If the upgrade fails, disable Squidly and restore the previous extension and state as a matching pair. Do not restore stale authentication material while keeping new state. Disable its dedicated metadata route if uninstalling, and decommission the private Squidly state once grants are no longer needed. This does not require deleting any FreshRSS feed, user, article or unrelated extension.
