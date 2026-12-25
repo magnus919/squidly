@@ -213,10 +213,25 @@ $db->exec("UPDATE delivery_history SET updated_at=0 WHERE state='canceled'");
 $outbox->process('alice',$transport);
 check((int)$db->query("SELECT count(*) FROM delivery_history WHERE state='canceled'")->fetchColumn()===0,'old delivery history is removed during processing');
 
+// Fixture-only clock around durable writes. SQLite timestamps have millisecond precision.
+$db->exec(<<<'SQL'
+CREATE TABLE fixture_delivery_times(event_id TEXT PRIMARY KEY, queued_ms REAL, attempted_ms REAL, acknowledged_ms REAL);
+CREATE TRIGGER fixture_queued AFTER INSERT ON delivery_history BEGIN
+ INSERT INTO fixture_delivery_times(event_id,queued_ms)
+ VALUES(NEW.event_id, CAST(strftime('%s','now') AS REAL)*1000 + CAST(substr(strftime('%f','now'),4,3) AS REAL));
+END;
+CREATE TRIGGER fixture_transition AFTER UPDATE OF state ON delivery_history BEGIN
+ UPDATE fixture_delivery_times SET
+ attempted_ms=CASE WHEN NEW.state='attempted' THEN CAST(strftime('%s','now') AS REAL)*1000 + CAST(substr(strftime('%f','now'),4,3) AS REAL) ELSE attempted_ms END,
+ acknowledged_ms=CASE WHEN NEW.state='acknowledged' THEN CAST(strftime('%s','now') AS REAL)*1000 + CAST(substr(strftime('%f','now'),4,3) AS REAL) ELSE acknowledged_ms END
+ WHERE event_id=NEW.event_id;
+END;
+SQL);
 // Reconcile a burst against receiver observations, independently of outbox status.
 $receiver=new class implements Delivery {
     public array $attempts=[];
     public array $acknowledged=[];
+    public array $receivedAt=[];
     public function post(string $url,array $headers,string $body):array {
         $message=json_decode($body,true,flags:JSON_THROW_ON_ERROR);
         if(isset($message['challenge']))return ['status'=>200,'body'=>json_encode(['challenge'=>$message['challenge']])];
@@ -224,6 +239,7 @@ $receiver=new class implements Delivery {
         $this->attempts[$event]=($this->attempts[$event]??0)+1;
         if(count($this->attempts)===1&&$this->attempts[$event]===1)return ['status'=>503,'body'=>''];
         $this->acknowledged[]=$event;
+        $this->receivedAt[$event]=microtime(true)*1000;
         return ['status'=>200,'body'=>''];
     }
 };
@@ -237,13 +253,20 @@ $unmatchedSubscription['arguments']=['category_id'=>FreshRSS_Factory::createCate
 $burstService->subscription($a,$unmatchedSubscription,false);
 
 $expected=[];
+$articleTimes=[];
 for($i=0;$i<30;$i++){
     $id=(string)(1730000000000100+$i);
     $entry=new FreshRSS_Entry($feedA,'burst-'.$id,'Burst article '.$i,'Fixture author','<p>Fixture body</p>','https://example.test/burst/'.$id,time());
     $entry->_id($id);$entry->_isUpdated(false);
+    $ingested=microtime(true)*1000;
     $staged=Minz_ExtensionManager::callHook(Minz_HookType::EntryBeforeInsert,$entry);
     check($staged instanceof FreshRSS_Entry&&$entryDao->addEntry($staged->toArray(),false)===true,'burst entry committed');
-    foreach([$burstFeed,$burstCategory] as $idForSubscription)$expected[]='evt_'.hash('sha256',$idForSubscription.'|'.$id);
+    $committed=microtime(true)*1000;
+    foreach([$burstFeed,$burstCategory] as $idForSubscription){
+        $event='evt_'.hash('sha256',$idForSubscription.'|'.$id);
+        $expected[]=$event;
+        $articleTimes[$event]=[$i<3?'sequential':'burst',$ingested,$committed];
+    }
     if($i<3)$burstService->flushCommitted('alice');
 }
 $update=$entryDao->searchById('1730000000000100');
@@ -262,6 +285,31 @@ $acknowledged=$receiver->acknowledged;
 sort($expected);sort($acknowledged);
 check($acknowledged===$expected,'exactly 60 matching burst event IDs acknowledged across two filters');
 check(array_sum($receiver->attempts)===61,'one transient failure produces one additional transport attempt');
+$timings=[];
+foreach($db->query('SELECT * FROM fixture_delivery_times') as $timing){
+    $event=$timing['event_id'];
+    if(!isset($articleTimes[$event])||$receiver->attempts[$event]!==1)continue;
+    [$mode,$ingested,$committed]=$articleTimes[$event];
+    $timings[$mode]['ingest_to_commit_ms'][]=$committed-$ingested;
+    $timings[$mode]['commit_to_queue_ms'][]=$timing['queued_ms']-$committed;
+    $timings[$mode]['queue_to_attempt_ms'][]=$timing['attempted_ms']-$timing['queued_ms'];
+    $timings[$mode]['attempt_to_receiver_ms'][]=$receiver->receivedAt[$event]-$timing['attempted_ms'];
+    $timings[$mode]['receiver_to_ack_ms'][]=$timing['acknowledged_ms']-$receiver->receivedAt[$event];
+}
+check(count($timings['sequential']['ingest_to_commit_ms']??[])===5,'timing captures all five non-retried sequential deliveries');
+check(count($timings['burst']['ingest_to_commit_ms']??[])===54,'timing captures all 54 burst deliveries');
+foreach($timings as $mode=>$stages){
+    foreach($stages as $stage=>$values){
+        sort($values);
+        $count=count($values);
+        check($values[0]>=-1,'timing stage order within fixture clock precision');
+        $summary=['n'=>$count,'p50'=>max(0,round($values[(int)ceil($count*0.50)-1],1)),
+            'p95'=>max(0,round($values[(int)ceil($count*0.95)-1],1)),'max'=>max(0,round($values[$count-1],1))];
+        echo 'LATENCY '.json_encode(['mode'=>$mode,'stage'=>$stage]+$summary,flags:JSON_THROW_ON_ERROR)."\n";
+    }
+}
+$db->exec('DROP TRIGGER fixture_queued; DROP TRIGGER fixture_transition; DROP TABLE fixture_delivery_times');
+
 check(count($outbox->candidates('alice'))===1,'only the uncommitted candidate remains');
 check($burstService->flushCommitted('alice')['sent']===0,'repeat flush emits no additional event');
 foreach([$subscription,$categorySubscription,$unmatchedSubscription] as $registered){
