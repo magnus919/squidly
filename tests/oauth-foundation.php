@@ -100,9 +100,14 @@ try {
   check($store->listGrants('bob')===[]&&!$store->revokeGrant('bob',$principal->grant),'other account cannot revoke or list grant');
 
   $refresh=['grant_type'=>'refresh_token','client_id'=>'chatgpt-test','refresh_token'=>$t['refresh_token'],'resource'=>$s->resource];
+  check($store->listGrants('alice')[0]['renewed_at']===null,'initial token exchange does not record a renewal');
+  $renewalStarted=time();
   $rr=renewInNewProcess($s,$refresh);
   check($rr['status']===200,'refresh works in a new process using persisted keys and grants');
   $new=$rr['tokens'];
+  $renewedGrant=$store->listGrants('alice')[0];
+  check($renewedGrant['id']===$principal->grant && $renewedGrant['renewed_at']>=$renewalStarted && $renewedGrant['renewed_at']<=time(),'successful renewal records the original grant and time');
+  check($store->listGrants('bob')===[],'another account cannot see the renewal');
   $p2=$fresh()->authenticate($bearer($new['access_token']));
   check($p2?->grant===$principal->grant,'refresh keeps same durable consent grant');
   check($fresh()->authenticate($bearer($t['access_token']))===null,'refresh invalidates previous access token');

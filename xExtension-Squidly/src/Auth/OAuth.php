@@ -77,7 +77,13 @@ final class OAuth {
             return OAuthServerException::invalidRequest('resource')->generateHttpResponse(new Response());
         }
         try {
-            return $this->store->transaction(fn()=> $this->server->respondToAccessTokenRequest($request,new Response()));
+            return $this->store->transaction(function()use($request,$body){
+                $response=$this->server->respondToAccessTokenRequest($request,new Response());
+                if(($body['grant_type']??null)==='refresh_token'&&$response->getStatusCode()===200){
+                    $this->repo->recordSuccessfulRefresh();
+                }
+                return $response;
+            });
         } catch (OAuthServerException $e) {
             $replay=$this->repo->replayedGrant();
             if ($replay !== null && ($g=$this->store->grant($replay))!==null) {

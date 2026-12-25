@@ -84,5 +84,9 @@ final class Repository implements AccessTokenRepositoryInterface,AuthCodeReposit
         if ($old!==null && $old['revoked'] && $old['expires_at']>time()) $this->replayedGrant=$old['grant_id'];
         return true;
     }
+    public function recordSuccessfulRefresh(): void {
+        if ($this->grantId===null) throw new \LogicException('Successful refresh did not resolve its grant.');
+        $this->store->recordRenewal($this->grantId,time());
+    }
     public function replayedGrant(): ?string { return $this->replayedGrant; }
 }
