@@ -39,6 +39,22 @@ CREATE TABLE IF NOT EXISTS deliveries(
  PRIMARY KEY(subscription_id,event_id)
 );
 CREATE INDEX IF NOT EXISTS next_deliveries ON deliveries(delivered,next_at,lease_until);
+CREATE TABLE IF NOT EXISTS delivery_history(
+ username TEXT NOT NULL, subscription_id TEXT NOT NULL, event_id TEXT NOT NULL,
+ state TEXT NOT NULL, created_at INTEGER NOT NULL, queued_at INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL, attempted_at INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(subscription_id,event_id)
+);
+CREATE INDEX IF NOT EXISTS delivery_history_user ON delivery_history(username,updated_at DESC);
+CREATE INDEX IF NOT EXISTS delivery_history_age ON delivery_history(updated_at);
+CREATE TRIGGER IF NOT EXISTS delivery_history_subscription_removed
+BEFORE DELETE ON subscriptions
+BEGIN
+ UPDATE delivery_history
+ SET state=CASE WHEN OLD.expires_at<=unixepoch() THEN 'expired' ELSE 'canceled' END,
+     updated_at=unixepoch()
+ WHERE subscription_id=OLD.id AND state IN ('queued','attempted','retry');
+END;
 SQL);
     }
     private function run(string $sql,array $params=[]):\PDOStatement{$v=$this->db->prepare($sql);$v->execute($params);return $v;}
@@ -104,7 +120,10 @@ SQL);
                     $deferred=true;
                     continue;
                 }
-                $n+=$this->run('INSERT OR IGNORE INTO deliveries(subscription_id,event_id,body,next_at) VALUES (?,?,?,?)',[$s['id'],$id,$body,$now])->rowCount();
+                $this->run('INSERT INTO deliveries(subscription_id,event_id,body,next_at) VALUES (?,?,?,?)',[$s['id'],$id,$body,$now]);
+                $this->run('INSERT INTO delivery_history(username,subscription_id,event_id,state,created_at,queued_at,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(subscription_id,event_id) DO UPDATE SET state=excluded.state,created_at=excluded.created_at,queued_at=excluded.queued_at,updated_at=excluded.updated_at,attempted_at=NULL,attempts=0',
+                    [$s['username'],$s['id'],$id,'queued',intdiv($candidate['observed_us'],1000000),$now,$now]);
+                $n++;
             }
             if(!$deferred)$this->discard($candidate['username'],$candidate['article']);
             return $n;
@@ -114,7 +133,8 @@ SQL);
         return $this->transaction(function()use($user,$now){
             $r=$this->run('SELECT d.*,s.grant_id,s.username,s.callback,s.secret,s.expires_at FROM deliveries d JOIN subscriptions s ON s.id=d.subscription_id WHERE s.username=? AND d.delivered=0 AND d.next_at<=? AND d.lease_until<=? AND s.expires_at>? ORDER BY d.next_at,d.event_id LIMIT 1',[$user,$now,$now,$now])->fetch();
             if($r===false)return null;
-            $this->run('UPDATE deliveries SET lease_until=? WHERE subscription_id=? AND event_id=?',[$now+60,$r['subscription_id'],$r['event_id']]);return $r;
+            $this->run('UPDATE deliveries SET lease_until=? WHERE subscription_id=? AND event_id=?',[$now+60,$r['subscription_id'],$r['event_id']]);
+            return $r;
         });
     }
     public function process(string $user,Delivery $transport,int $max=12):array{
@@ -131,22 +151,46 @@ SQL);
                 $secret=Crypto::decrypt($r['secret'],$this->key);
                 // Check authorization immediately before disclosing metadata.
                 if(!$this->active($r,time())){$this->run('DELETE FROM subscriptions WHERE id=?',[$sub]);continue;}
+                $now=time();
+                $this->run("UPDATE delivery_history SET state='attempted',attempted_at=?,updated_at=?,attempts=attempts+1 WHERE subscription_id=? AND event_id=? AND state IN ('queued','attempted','retry')",[$now,$now,$sub,$event]);
                 $out=$transport->post($r['callback'],Webhook::headers($event,$sub,$r['body'],$secret,time()),$r['body']);
                 $status=$out['status'];
             }catch(\Throwable){$status=0;}
-            if($status>=200&&$status<300){
-                $this->run('UPDATE deliveries SET delivered=1,lease_until=0,body=?,next_at=? WHERE subscription_id=? AND event_id=?',['{}',time(),$sub,$event]);$sent++;
-            }elseif($status===410){$this->run('DELETE FROM subscriptions WHERE id=?',[$sub]);$failed++;}
-            else{
+            $state=$this->transaction(function()use($r,$status,$sub,$event){
+                $now=time();
                 $attempt=(int)$r['attempt']+1;
                 $transient=$status===0||$status===408||$status===429||$status>=500;
-                if($transient&&$attempt<8)$this->run('UPDATE deliveries SET attempt=?,next_at=?,lease_until=0 WHERE subscription_id=? AND event_id=?',[$attempt,time()+min(3600,30*(2**$attempt)),$sub,$event]);
-                else{$this->run('UPDATE deliveries SET delivered=1,lease_until=0,body=?,next_at=? WHERE subscription_id=? AND event_id=?',['{}',time(),$sub,$event]);$failed++;}
-            }
+                $state=match(true){
+                    $status>=200&&$status<300=>'acknowledged',
+                    $transient&&$attempt<8=>'retry',
+                    default=>'exhausted',
+                };
+                // A concurrent unsubscribe may have already finalized this record.
+                $this->run("UPDATE delivery_history SET state=?,updated_at=? WHERE subscription_id=? AND event_id=? AND state IN ('queued','attempted','retry')",[$state,$now,$sub,$event]);
+                if($status===410){
+                    $this->run('DELETE FROM subscriptions WHERE id=?',[$sub]);
+                }elseif($state==='retry'){
+                    $this->run('UPDATE deliveries SET attempt=?,next_at=?,lease_until=0 WHERE subscription_id=? AND event_id=?',[$attempt,$now+min(3600,30*(2**$attempt)),$sub,$event]);
+                }else{
+                    $this->run('UPDATE deliveries SET delivered=1,lease_until=0,body=?,next_at=? WHERE subscription_id=? AND event_id=?',['{}',$now,$sub,$event]);
+                }
+                return $state;
+            });
+            if($state==='acknowledged')$sent++;
+            if($state==='exhausted')$failed++;
         }
         $this->run('DELETE FROM subscriptions WHERE expires_at<=?',[time()]);
         // Candidates expire after 24 hours; keep completed IDs twice as long for deduplication.
         $this->run('DELETE FROM deliveries WHERE delivered=1 AND next_at<?',[time()-172800]);
+        $this->run('DELETE FROM delivery_history WHERE updated_at<?',[time()-172800]);
+        $this->run('DELETE FROM delivery_history WHERE username=? AND rowid IN (SELECT rowid FROM delivery_history WHERE username=? ORDER BY updated_at DESC,rowid DESC LIMIT -1 OFFSET 2000)',[$user,$user]);
         return ['sent'=>$sent,'failed'=>$failed];
+    }
+
+    public function history(string $user):array{
+        $since=time()-172800;
+        $summary=$this->run('SELECT state,count(*) AS count FROM delivery_history WHERE username=? AND updated_at>=? GROUP BY state',[$user,$since])->fetchAll();
+        $recent=$this->run('SELECT subscription_id,event_id,state,created_at,queued_at,updated_at,attempted_at,attempts FROM delivery_history WHERE username=? AND updated_at>=? ORDER BY updated_at DESC,rowid DESC LIMIT 50',[$user,$since])->fetchAll();
+        return ['summary'=>$summary,'recent'=>$recent];
     }
 }

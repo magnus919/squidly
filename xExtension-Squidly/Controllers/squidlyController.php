@@ -83,6 +83,28 @@ final class FreshExtension_squidly_Controller extends FreshRSS_ActionController 
             self::page('Connect to Squidly','<p><strong>'.App::e($authorization->getClient()->getName()).'</strong> asks to access your FreshRSS account <strong>'.App::e(Minz_User::name()).'</strong>:</p><ul>'.$items.'</ul><p>Review these permissions. You can revoke access under Squidly connected apps.</p><form method="post" action="'.App::e($settings->authorize).'">'.$this->formToken().'<input type="hidden" name="nonce" value="'.App::e($nonce).'"><button name="decision" value="allow">Allow</button><button name="decision" value="deny">Deny</button></form>',200,$callbackOrigin);
         } catch(Throwable){self::page('Authorization failed','Check that the connection is configured correctly and try again.',400);}
     }
+    private static function deliveryHistory(string $directory, \Squidly\Auth\Store $store, string $user): string {
+        if (!is_file($directory.'/events.sqlite')) return '';
+        $history=(new \Squidly\Events\Outbox($directory,$store))->history($user);
+        $labels=['queued'=>'Queued','attempted'=>'Attempted','retry'=>'Waiting to retry',
+            'acknowledged'=>'HTTP acknowledged','exhausted'=>'Delivery ended','expired'=>'Expired','canceled'=>'Canceled'];
+        $summary='';
+        foreach($history['summary'] as $row){
+            $summary.='<li>'.App::e($labels[$row['state']]).': '.(int)$row['count'].'</li>';
+        }
+        $rows='';
+        foreach($history['recent'] as $row){
+            $attempted=$row['attempted_at']===null?'':gmdate(DATE_ATOM,(int)$row['attempted_at']);
+            $rows.='<tr><td><code>'.App::e($row['event_id']).'</code></td><td><code>'.App::e($row['subscription_id']).'</code></td>'
+                .'<td>'.App::e($labels[$row['state']]).'</td><td>'.(int)$row['attempts'].'</td>'
+                .'<td>'.gmdate(DATE_ATOM,(int)$row['created_at']).'</td><td>'.gmdate(DATE_ATOM,(int)$row['queued_at']).'</td>'
+                .'<td>'.$attempted.'</td><td>'.gmdate(DATE_ATOM,(int)$row['updated_at']).'</td></tr>';
+        }
+        $details=$rows===''?'<p>No recent deliveries.</p>':'<ul>'.$summary.'</ul><div style="overflow:auto"><table>'
+            .'<caption>Latest delivery records in UTC</caption><thead><tr><th>Event</th><th>Subscription</th><th>Status</th><th>Attempts</th>'
+            .'<th>Observed</th><th>Queued</th><th>Last attempt</th><th>Updated</th></tr></thead><tbody>'.$rows.'</tbody></table></div>';
+        return '<h2>Event delivery history</h2><p>HTTP acknowledgment records the receiver response. Assistant invocation is measured separately.</p>'.$details;
+    }
     public function accountAction(): void {
         if(!$this->loggedIn())self::page('Login required','Sign in to FreshRSS first.',403);
         try {
@@ -97,7 +119,7 @@ final class FreshExtension_squidly_Controller extends FreshRSS_ActionController 
             foreach($store->listGrants(Minz_User::name()) as $g){
                 $items.='<li><strong>'.App::e($g['client_name']).'</strong> · '.App::e($g['scopes']).'<form method="post" action="'.App::e($account).'">'.$this->formToken().'<input name="grant" type="hidden" value="'.App::e($g['id']).'"><button>Revoke access</button></form></li>';
             }
-            self::page('Squidly connected apps','<p>Use this MCP server URL in your assistant:</p><p><code>'.App::e($settings->resource).'</code></p><p>Only the apps you explicitly permit get access to this account.</p>'.($items===''?'<p>No connected apps.</p>':'<ul>'.$items.'</ul>'));
+            self::page('Squidly connected apps','<p>Use this MCP server URL in your assistant:</p><p><code>'.App::e($settings->resource).'</code></p><p>Only the apps you explicitly permit get access to this account.</p>'.($items===''?'<p>No connected apps.</p>':'<ul>'.$items.'</ul>').self::deliveryHistory($settings->dataDir,$store,Minz_User::name()));
         }catch(Throwable){self::page('Squidly unavailable','Ask the server administrator to finish Squidly setup.',503);}
     }
 }

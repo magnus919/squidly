@@ -138,6 +138,12 @@ check($outbox->process('bob',$transport)['sent']===0,'Bob cannot deliver Alice e
 check($outbox->process('alice',$transport)['sent']===1,'durable event delivered');
 check($transport->messages[1][1]['data']['article_id']===$aId,'event carries expected minimal metadata');
 check($outbox->process('alice',$transport)['sent']===0,'event is not replayed after success');
+$history=$outbox->history('alice');
+check($history['summary']===[['state'=>'acknowledged','count'=>1]],'history distinguishes HTTP acknowledgment');
+check($history['recent'][0]['attempts']===1&&$history['recent'][0]['attempted_at']!==null,'history records attempt count and time');
+check($outbox->history('bob')===['summary'=>[],'recent'=>[]],'another account cannot see delivery history');
+check(!str_contains(json_encode($history), 'receiver.example.test')&&!str_contains(json_encode($history), 'Alice private article'),'history omits private destination and article data');
+
 // Exercise real extension registration and actual FreshRSS hook ordering against
 // a newly committed synthetic article; the isolated network cannot reach callbacks.
 FreshRSS_Context::initUser('alice');
@@ -180,6 +186,33 @@ $expectedEvents=array_map(static fn(string $id):string=>'evt_'.hash('sha256',$id
 check($articleEvents===$expectedEvents,'each subscription receives its stable event ID exactly once in the fixture');
 $service->subscription($a,$subscription,true);
 $service->subscription($a,$otherSubscription,true);
+$diagnosticSub=$service->subscription($a,$otherSubscription,false)['id'];
+$deliveryStatus=new class implements Delivery {
+    public int $status=503;
+    public function post(string $url,array $headers,string $body):array {
+        return ['status'=>$this->status,'body'=>''];
+    }
+};
+$outbox->stage('alice',$newId,$feedA,'guid-'.$newId,(int)(microtime(true)*1000000));
+$outbox->enqueue($outbox->candidates('alice')[0],$category['id'],'Private diagnostic article',time());
+$outbox->process('alice',$deliveryStatus);
+$states=array_column($outbox->history('alice')['summary'],'count','state');
+check(($states['retry']??0)===1,'transient receiver failure is visible as a retry');
+$db->prepare('UPDATE deliveries SET next_at=0 WHERE subscription_id=?')->execute([$diagnosticSub]);
+$deliveryStatus->status=400;
+$outbox->process('alice',$deliveryStatus);
+$states=array_column($outbox->history('alice')['summary'],'count','state');
+check(($states['exhausted']??0)===1&&($states['retry']??0)===0,'terminal failure remains distinct from acknowledgment');
+$outbox->stage('alice',$aId,$feedA,'guid-'.$aId,(int)(microtime(true)*1000000));
+$outbox->enqueue($outbox->candidates('alice')[0],$category['id'],'Private diagnostic article',time());
+$service->subscription($a,$otherSubscription,true);
+$states=array_column($outbox->history('alice')['summary'],'count','state');
+check(($states['canceled']??0)===1&&($states['exhausted']??0)===1,'unsubscribe retains canceled and terminal history');
+check($outbox->process('alice',$transport)['sent']===0,'retained history confers no delivery authority');
+$db->exec("UPDATE delivery_history SET updated_at=0 WHERE state='canceled'");
+$outbox->process('alice',$transport);
+check((int)$db->query("SELECT count(*) FROM delivery_history WHERE state='canceled'")->fetchColumn()===0,'old delivery history is removed during processing');
+
 check($reader->unsubscribe($feedA)['subscribed']===false,'remove owned subscription');
 check($reader->removeCategory($category['id'])['exists']===false,'empty category removed');
 echo "FreshRSS and MCP integration passed.\n";
