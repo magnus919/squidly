@@ -30,7 +30,21 @@ A December 25, 2026 test on [the verified package](https://github.com/magnus919/
 | WebSub | Observed to queued | 1 | 0 | 0 | 0 |
 | WebSub | Queued to HTTP acknowledgment | 1 | 1 | 1 | 1 |
 
-The timestamps have one-second resolution. The native polling tail includes waiting for a subsequent delivery pass after the per-refresh budget was reached. This snapshot covers receiver acknowledgment only. Publisher-to-ingestion timing, assistant wakes, and live renewal need separate evidence.
+The server timestamps have one-second resolution. The native polling tail includes waiting for a subsequent delivery pass after the per-refresh budget was reached.
+
+Across the full 20-minute window, production recorded 36 first-attempt HTTP acknowledgments, 18 from each test feed. Archie reported 36 distinct event records across 20 native wakes. The four Hacker News wakes contained groups of 1, 1, 13, and 3 events. The 18 Medium events arrived across 16 wakes. The receipt and acknowledgment cohorts reconciled without missing, unexpected, or duplicated IDs. Two Medium receipts outside the window were excluded. After cleanup, the pre-existing Hacker News subscription remained active and the temporary Medium subscription was absent from the active set.
+
+| Ingestion | Interval, seconds | Samples | p50 | p95 | Max |
+|---|---|---:|---:|---:|---:|
+| Native poll | Event timestamp to ChatGPT receipt | 18 | 6.3 | 65.1 | 65.1 |
+| WebSub | Queued to HTTP acknowledgment | 18 | 1.0 | 1.0 | 1.0 |
+| WebSub | Event timestamp to ChatGPT receipt | 18 | 1.1 | 2.5 | 2.5 |
+| Native poll | Feed publication timestamp to ChatGPT receipt | 18 | 2,311.5 | 3,745.5 | 3,745.5 |
+| WebSub | Feed publication timestamp to ChatGPT receipt | 18 | 2.6 | 571.0 | 571.0 |
+
+Percentiles use nearest rank. Publication-to-receipt uses the timestamp stored from the public feed. The publication timestamp does not establish when the item became available to the poller or hub. The polling sample came from a targeted refresh and included existing publisher entries. The WebSub tail included an item whose published timestamp was several minutes earlier than FreshRSS observation. Event-to-receipt isolates the post-observation portion of the path and uses the timestamps reported by Archie. These are observations from one test window.
+
+The test reused the pre-existing Hacker News subscription after the extension upgrade. Separate evidence is required for automatic OAuth refresh and subscription renewal.
 
 ## Live acceptance procedure
 
