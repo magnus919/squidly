@@ -44,7 +44,7 @@ Across the full 20-minute window, production recorded 36 first-attempt HTTP ackn
 
 Percentiles use nearest rank. Publication-to-receipt uses the timestamp stored from the public feed. The publication timestamp does not establish when the item became available to the poller or hub. The polling sample came from a targeted refresh and included existing publisher entries. The WebSub tail included an item whose published timestamp was several minutes earlier than FreshRSS observation. Event-to-receipt isolates the post-observation portion of the path and uses the timestamps reported by Archie. These are observations from one test window.
 
-The test reused the pre-existing Hacker News subscription after the extension upgrade. Separate evidence is required for automatic OAuth refresh and subscription renewal.
+The test reused the pre-existing Hacker News subscription after the extension upgrade. The subsequent lifecycle trial measured OAuth refresh separately from delivery.
 
 ## Lifecycle and recovery evidence
 
@@ -52,7 +52,9 @@ The [OAuth verification matrix](https://github.com/magnus919/squidly/actions/run
 
 The packaged integration job on FreshRSS 1.31.1 uses the same persistent volume across separate baseline, candidate, and rollback containers. The test stages a committed event and encounters a temporary receiver failure before replacing the container. The replacement reads through the existing grant and extends the original subscription expiry without changing its ID. The event's attempt count and retry deadline persist. The test checks that the delivery waits until due, then advances the fixture retry schedule and reconciles one acknowledgment of the original event ID. Separate fixtures verify that expired or revoked authority stops pending delivery, fresh consent restores only the newly granted access, and extension rollback preserves the article and revocation.
 
-In production on FreshRSS 1.31.1 and PHP 8.5.13, the existing ChatGPT connection continued reading after an extension-only swap and kept the original Hacker News subscription. The client exposes event receipts and active or paused state. Its in-place subscription update has no explicit expiry-extension control, so automatic platform subscription renewal needs separate observation. Connected Apps records successful OAuth refresh independently of event subscription renewal.
+In production on FreshRSS 1.31.1 and PHP 8.5.13, the existing ChatGPT connection continued reading after an [extension-only swap](https://github.com/magnus919/squidly/actions/runs/51735140748). On December 25, 2026 at 06:36:00 UTC, Squidly recorded a successful OAuth refresh on the grant bound to the existing Hacker News subscription. Archie reported a successful connector read at 06:36:00.648 UTC without reconnecting. The original Hacker News subscription stayed active with its original expiry, and the temporary Medium subscription stayed inactive.
+
+Connected Apps records successful OAuth refresh independently of event subscription renewal. The explicit same-ID subscription renewal and expiry extension were verified in the packaged FreshRSS fixture. ChatGPT exposes active and paused state and an in-place update, but the tested interface offered no explicit expiry-extension control. Automatic platform subscription renewal was outside the observed live window. If a client does not renew before expiry, it must register a subscription again.
 
 ## Live acceptance procedure
 
