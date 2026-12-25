@@ -103,18 +103,19 @@ SQL);
     }
     public function candidates(string $user):array{return $this->run('SELECT * FROM candidates WHERE username=? ORDER BY observed_us LIMIT 1000',[$user])->fetchAll();}
     public function discard(string $user,string $article):void{$this->run('DELETE FROM candidates WHERE username=? AND article=?',[$user,$article]);}
-    public function enqueue(array $candidate,int $category,string $title,int $now):int{
-        return $this->transaction(function()use($candidate,$category,$title,$now){
+    public function enqueue(array $candidate,int $category,string $title,int $now,?string $committedId=null):int{
+        $articleId=$committedId??$candidate['article'];
+        return $this->transaction(function()use($candidate,$category,$title,$now,$articleId){
             $subs=$this->run('SELECT * FROM subscriptions WHERE username=? AND expires_at>? AND created_us<=? AND (feed IS NULL OR feed=?) AND (category IS NULL OR category=?)',[$candidate['username'],$now,$candidate['observed_us'],$candidate['feed'],$category])->fetchAll();
             $n=0;
             $deferred=false;
             foreach($subs as $s){
                 if(!$this->active($s,$now))continue;
-                $id='evt_'.hash('sha256',$s['id'].'|'.$candidate['article']);
+                $id='evt_'.hash('sha256',$s['id'].'|'.$articleId);
                 // A prior refresh may already have queued or delivered this event.
                 if($this->run('SELECT 1 FROM deliveries WHERE subscription_id=? AND event_id=?',[$s['id'],$id])->fetchColumn()!==false)continue;
                 $body=json_encode(['eventId'=>$id,'name'=>'article.created','timestamp'=>gmdate(DATE_ATOM,intdiv($candidate['observed_us'],1000000)),
-                    'data'=>['article_id'=>$candidate['article'],'feed_id'=>(int)$candidate['feed'],'category_id'=>$category,'title'=>$title],'cursor'=>null],JSON_THROW_ON_ERROR|JSON_INVALID_UTF8_SUBSTITUTE);
+                    'data'=>['article_id'=>$articleId,'feed_id'=>(int)$candidate['feed'],'category_id'=>$category,'title'=>$title],'cursor'=>null],JSON_THROW_ON_ERROR|JSON_INVALID_UTF8_SUBSTITUTE);
                 $queued=(int)$this->run('SELECT count(*) FROM deliveries WHERE subscription_id=? AND delivered=0',[$s['id']])->fetchColumn();
                 if($queued>=5000){
                     $deferred=true;
