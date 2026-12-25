@@ -31,4 +31,4 @@ jobs:
           extensions: curl, pdo_sqlite, openssl, mbstring
           coverage: none
       - run: composer install --working-dir=xExtension-Squidly --no-interaction --no-plugins --no-scripts --prefer-dist
-      - run: docker run --rm --network none -v "$PWD":/work:ro --entrypoint sh freshrss/freshrss:1.31.1@sha256:53369190b19f3df7a1eff4fbc950b32fb4adf38562869161ce4d6311c9d00c43 /work/tests/run-freshrss-integration.sh
+      - run: docker run --rm --network none -v "$PWD":/work:ro --entrypoint sh freshrss/freshrss:1.31.1@sha256:53369190b19f3df7a1eff4fbc950b32fb4adf38562869161ce4d6311c9d00c43 -c 'sh /work/tests/run-freshrss-integration.sh && sh /work/tests/run-http-fixture.sh'

@@ -27,7 +27,12 @@ final class App {
     public static function oauth(): OAuth {return new OAuth(self::settings(),self::store(),self::activeUser(...));}
     public static function globals(): ServerRequestInterface {
         $f=new Psr17Factory();
-        return (new ServerRequestCreator($f,$f,$f,$f))->fromGlobals();
+        $request=(new ServerRequestCreator($f,$f,$f,$f))->fromGlobals();
+        // Nyholm initializes Host from the URI and then appends the SAPI Host header.
+        // Preserve the single original HTTP Host value for exact host validation.
+        $host=$_SERVER['HTTP_HOST']??null;
+        if(is_string($host)&&$host!=='')$request=$request->withHeader('Host',$host);
+        return $request;
     }
     public static function json(array $data,int $status=200,array $headers=[]): ResponseInterface {
         return new Response($status,['Content-Type'=>'application/json','Cache-Control'=>'no-store']+$headers, json_encode($data,JSON_THROW_ON_ERROR|JSON_INVALID_UTF8_SUBSTITUTE));
