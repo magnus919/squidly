@@ -20,8 +20,20 @@ final class App {
     }
     public static function store(): Store {return new Store(self::settings()->dataDir);}
     public static function activeUser(?string $user): bool {
+        return self::eligibleUser($user, \FreshRSS_Context::systemConf());
+    }
+    public static function activeRefreshUser(string $user): bool {
+        $system=\FreshRSS_Context::systemConf();
+        if($system->auth_type==='none'){
+            // FreshRSS's WebSub handler sets its request-local auth mode to none.
+            // Check the actual installation policy without changing the request context.
+            $system=\FreshRSS_SystemConfiguration::init(DATA_PATH.'/config.php',FRESHRSS_PATH.'/config.default.php');
+        }
+        return self::eligibleUser($user,$system);
+    }
+    private static function eligibleUser(?string $user,\FreshRSS_SystemConfiguration $system): bool {
         if(!is_string($user)||$user===\Minz_User::INTERNAL_USER||\FreshRSS_user_Controller::checkUsername($user)!==true||!\FreshRSS_UserDAO::exists($user)
-            || !\FreshRSS_Context::systemConf()->api_enabled || \FreshRSS_Context::systemConf()->auth_type==='none')return false;
+            || !$system->api_enabled || $system->auth_type==='none')return false;
         // The API hook uses a volatile session. Browser controller uses the currently authenticated user only.
         \FreshRSS_Context::initUser($user);
         return \FreshRSS_Context::hasUserConf() && \FreshRSS_Context::userConf()->enabled && \Minz_User::name()===$user;

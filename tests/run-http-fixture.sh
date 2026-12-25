@@ -11,6 +11,7 @@ chmod 755 extensions/xExtension-Squidly
 runuser -u www-data -- php extensions/xExtension-Squidly/bin/setup.php --base-url=https://rss.example.test --data-dir=/var/www/FreshRSS/data/squidly --persist-settings --event-callback-hosts=receiver.example.test
 unset SQUIDLY_PUBLIC_BASE_URL SQUIDLY_EVENT_CALLBACK_HOSTS
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=rss.example.test -addext 'subjectAltName=DNS:rss.example.test' -addext 'basicConstraints=critical,CA:FALSE' -keyout /tmp/squidly-fixture.key -out /tmp/squidly-fixture.crt >/dev/null 2>&1
+php -r '$p="data/config.php";$c=require $p;$c["pubsubhubbub_enabled"]=true;file_put_contents($p,"<?php return ".var_export($c,true).";");'
 a2enmod ssl >/dev/null
 cat > /etc/apache2/conf-enabled/squidly-fixture.conf <<'APACHE'
 Listen 443
@@ -27,3 +28,4 @@ trap 'apache2ctl stop >/dev/null 2>&1 || true' EXIT
 sleep 1
 php /work/tests/http-flow.php chatgpt
 php /work/tests/http-flow.php codex
+runuser -u www-data -- php /work/tests/websub-flow.php
