@@ -65,7 +65,9 @@ curl_setopt_array($callback,[CURLOPT_RESOLVE=>['rss.example.test:443:127.0.0.1']
     CURLOPT_CAINFO=>'/tmp/squidly-fixture.crt',CURLOPT_POST=>true,CURLOPT_POSTFIELDS=>$atom,
     CURLOPT_RETURNTRANSFER=>true,CURLOPT_TIMEOUT=>12,
     CURLOPT_HTTPHEADER=>['Content-Type: application/atom+xml','X-Hub-Signature: sha256='.hash_hmac('sha256',$atom,$secret)]]);
+$started=hrtime(true);
 $reply=curl_exec($callback);
+$websubMilliseconds[]=(hrtime(true)-$started)/1000000;
 verify(curl_getinfo($callback,CURLINFO_RESPONSE_CODE)===200&&$reply==="Done: 1\n",'signed push accepted by native handler');
 $history=array_values(array_filter($outbox->history('alice')['recent'],static fn(array $row):bool=>$row['subscription_id']===$sub));
 verify(count($history)===1&&$history[0]['state']==='retry'&&$history[0]['attempts']===1,
@@ -74,3 +76,51 @@ $reply=curl_exec($callback);
 verify(curl_getinfo($callback,CURLINFO_RESPONSE_CODE)===200&&$reply==="Done: 1\n",'repeated signed push accepted');
 $history=array_values(array_filter($outbox->history('alice')['recent'],static fn(array $row):bool=>$row['subscription_id']===$sub));
 verify(count($history)===1&&$history[0]['attempts']===1,'repeated push does not duplicate delivery or bypass retry time');
+
+
+// Measure subsequent distinct signed pushes through the same native HTTPS route.
+for($index=2;$index<=4;$index++){
+    $payload=str_replace('urn:squidly:websub:one','urn:squidly:websub:'.$index,$atom);
+    curl_setopt($callback,CURLOPT_POSTFIELDS,$payload);
+    curl_setopt($callback,CURLOPT_HTTPHEADER,['Content-Type: application/atom+xml',
+        'X-Hub-Signature: sha256='.hash_hmac('sha256',$payload,$secret)]);
+    $started=hrtime(true);
+    $reply=curl_exec($callback);
+    $websubMilliseconds[]=(hrtime(true)-$started)/1000000;
+    verify(curl_getinfo($callback,CURLINFO_RESPONSE_CODE)===200&&$reply==="Done: 1\n",'distinct signed push accepted');
+}
+$history=array_values(array_filter($outbox->history('alice')['recent'],static fn(array $row):bool=>$row['subscription_id']===$sub));
+verify(count($history)===4&&array_sum(array_column($history,'attempts'))===4,'four native pushes produce four attempted event IDs');
+
+// Polling uses FreshRSS's own fetch path and a loopback publisher only inside this isolated container.
+Minz_ExtensionManager::init();
+putenv('INTERNAL_HOST_ALLOWLIST=127.0.0.1:8088');
+try {
+    for($index=1;$index<=4;$index++){
+        $feedUrl='http://127.0.0.1:8088/feed-'.$index.'.xml';
+        $polled=new FreshRSS_Feed($feedUrl,false);
+        $polled->_name('Synthetic polling '.$index);
+        $polled->_categoryId($category);
+        $pollFeedId=FreshRSS_Factory::createFeedDao('alice')->addFeedObject($polled);
+        verify(is_int($pollFeedId)&&$pollFeedId>0,'polling feed seeded');
+        $pollSub=$outbox->upsert($principal,'https://receiver.example.test/polling','fixture-only',$pollFeedId,null,time()+600,(int)(microtime(true)*1000000));
+        $payload=str_replace([$canonical,'urn:squidly:websub:one'],[$feedUrl,'urn:squidly:poll:'.$index],$atom);
+        $started=hrtime(true);
+        $written=file_put_contents('/tmp/squidly-poll-feeds/feed-'.$index.'.xml',$payload);
+        verify($written===strlen($payload),'synthetic poll publication written');
+        [$updated,,$articles]=FreshRSS_feed_Controller::actualizeFeedsAndCommit(feed_id:$pollFeedId);
+        $pollMilliseconds[]=(hrtime(true)-$started)/1000000;
+        verify($updated===1&&$articles===1,'native poll fetch commits one entry');
+        $history=array_values(array_filter($outbox->history('alice')['recent'],static fn(array $row):bool=>$row['subscription_id']===$pollSub));
+        verify(count($history)===1&&$history[0]['state']==='retry'&&$history[0]['attempts']===1,'native poll attempts delivery before returning');
+    }
+} finally {
+    putenv('INTERNAL_HOST_ALLOWLIST');
+}
+foreach(['websub'=>$websubMilliseconds,'poll'=>$pollMilliseconds] as $mode=>$values){
+    sort($values);
+    $count=count($values);
+    echo 'NATIVE_LATENCY '.json_encode(['mode'=>$mode,'stage'=>'available_to_refresh_return_ms','n'=>$count,
+        'p50'=>round($values[(int)ceil($count*0.50)-1],1),'p95'=>round($values[(int)ceil($count*0.95)-1],1),
+        'max'=>round($values[$count-1],1)],flags:JSON_THROW_ON_ERROR)."\n";
+}

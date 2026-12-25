@@ -15,6 +15,13 @@ php -r '$p="data/config.php";$c=require $p;$c["pubsubhubbub_enabled"]=true;file_
 a2enmod ssl >/dev/null
 cat > /etc/apache2/conf-enabled/squidly-fixture.conf <<'APACHE'
 Listen 443
+Listen 127.0.0.1:8088
+<VirtualHost 127.0.0.1:8088>
+  DocumentRoot /tmp/squidly-poll-feeds
+  <Directory /tmp/squidly-poll-feeds>
+    Require all granted
+  </Directory>
+</VirtualHost>
 <VirtualHost 127.0.0.1:443>
   ServerName rss.example.test
   DocumentRoot /var/www/FreshRSS/p/
@@ -23,6 +30,7 @@ Listen 443
   SSLCertificateKeyFile /tmp/squidly-fixture.key
 </VirtualHost>
 APACHE
+install -d -m 0755 -o www-data -g www-data /tmp/squidly-poll-feeds
 apache2ctl start
 trap 'apache2ctl stop >/dev/null 2>&1 || true' EXIT
 sleep 1
