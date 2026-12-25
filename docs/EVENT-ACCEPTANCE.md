@@ -19,7 +19,7 @@ FreshRSS temporarily switches off browser authentication within its WebSub handl
 
 ## Live acceptance procedure
 
-Use an explicitly approved FreshRSS staging instance, test account, and ChatGPT connector with a non-sensitive public feed. Record the package commit and instance version. Confirm the packaged CI matrix and the upgrade and rollback rehearsal before deploying the candidate to staging.
+Use an explicitly approved FreshRSS staging instance, test account, and ChatGPT connector with a non-sensitive public feed. Record the package commit and instance version. Confirm that the full CI run for the candidate main commit passed, including the packaged upgrade and rollback rehearsal. Download the `squidly-tested-<commit>` artifact from that run and verify `squidly.tar.gz` using the bundled SHA-256 checksum before deploying. The artifact contains the tested extension archive and expires after 14 days.
 
 1. Connect through native OAuth and record the subscribed filter and initial subscription identifier. Use a second isolated test account when checking visibility.
 2. Observe sequential entries and a short burst for WebSub and ordinary polling. Use a second feed or category as a negative control. Record publication, commit or first observation, queue time, send attempt, HTTP acknowledgment, and the assistant-side receipt or wake when observable. Use UTC and reconcile by stable event ID. Record any client batching or rate limits alongside the counts.
