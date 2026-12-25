@@ -17,6 +17,21 @@ The [stage timing run](https://github.com/magnus919/squidly/actions/runs/5173144
 
 FreshRSS temporarily switches off browser authentication within its WebSub handler. Squidly now checks the persisted installation policy in that refresh context and attempts eligible queued deliveries after the signed push commits. This removes a path that could defer the attempt until another refresh. The cause of the roughly 110-second event-to-Dot receipt interval recorded in the [initial live test](https://github.com/magnus919/squidly/pull/1) remains open.
 
+## Production receiver observations
+
+A December 25, 2026 test on [the verified package](https://github.com/magnus919/squidly/actions/runs/51733274895) observed 19 receiver HTTP acknowledgments. A scoped native poll of the public Hacker News test feed produced 18 delivery records, each acknowledged on its first attempt. The native refresh attempted 12 and left six queued. Subsequent processing drained the six. One Medium WebSub delivery was also acknowledged on its first attempt.
+
+| Ingestion | Interval, seconds | Samples | p50 | p95 | Max |
+|---|---|---:|---:|---:|---:|
+| Native poll | Observed to queued | 18 | 2 | 3 | 3 |
+| Native poll | Queued to send attempt | 18 | 4 | 62 | 62 |
+| Native poll | Send attempt to HTTP acknowledgment | 18 | 0 | 1 | 1 |
+| Native poll | Queued to HTTP acknowledgment | 18 | 4 | 62 | 62 |
+| WebSub | Observed to queued | 1 | 0 | 0 | 0 |
+| WebSub | Queued to HTTP acknowledgment | 1 | 1 | 1 | 1 |
+
+The timestamps have one-second resolution. The native polling tail includes waiting for a subsequent delivery pass after the per-refresh budget was reached. This snapshot covers receiver acknowledgment only. Publisher-to-ingestion timing, assistant wakes, and live renewal need separate evidence.
+
 ## Live acceptance procedure
 
 Use an explicitly approved FreshRSS staging instance, test account, and ChatGPT connector with a non-sensitive public feed. Record the package commit and instance version. Confirm that the full CI run for the candidate main commit passed, including the packaged upgrade and rollback rehearsal. Download the `squidly-tested-<commit>` artifact from that run and verify `squidly.tar.gz` using the bundled SHA-256 checksum before deploying. The artifact contains the tested extension archive and expires after 14 days.
