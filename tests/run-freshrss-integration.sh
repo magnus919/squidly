@@ -8,6 +8,6 @@ php cli/prepare.php
 php cli/do-install.php --default-user=alice --db-type=sqlite --api-enabled --base-url=https://rss.example.test
 php cli/create-user.php --user=alice --password=synthetic-alice-password --api-password=synthetic-alice-api --no-default-feeds
 php cli/create-user.php --user=bob --password=synthetic-bob-password --api-password=synthetic-bob-api --no-default-feeds
-cp -R /work/xExtension-Squidly extensions/
+cp -R "${SQUIDLY_TEST_EXTENSION_DIR:-/work/xExtension-Squidly}" extensions/
 php -r '$p="data/config.php";$c=require $p;$c["extensions_enabled"]["Squidly"]=true;file_put_contents($p,"<?php return ".var_export($c,true).";");'
 php /work/tests/freshrss-integration.php

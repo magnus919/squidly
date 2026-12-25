@@ -30,5 +30,13 @@ jobs:
           php-version: '8.4'
           extensions: curl, pdo_sqlite, openssl, mbstring
           coverage: none
-      - run: composer install --working-dir=xExtension-Squidly --no-interaction --no-plugins --no-scripts --prefer-dist
-      - run: docker run --rm --network none -v "$PWD":/work:ro --entrypoint sh freshrss/freshrss:1.31.1@sha256:53369190b19f3df7a1eff4fbc950b32fb4adf38562869161ce4d6311c9d00c43 -c 'sh /work/tests/run-freshrss-integration.sh && sh /work/tests/run-http-fixture.sh'
+      - run: sh scripts/package.sh dist
+      - run: docker run --rm --network none -v "$PWD":/work:ro --entrypoint sh freshrss/freshrss:1.31.1@sha256:53369190b19f3df7a1eff4fbc950b32fb4adf38562869161ce4d6311c9d00c43 -c 'mkdir /tmp/package; tar -xzf /work/dist/squidly.tar.gz -C /tmp/package; export SQUIDLY_TEST_EXTENSION_DIR=/tmp/package/xExtension-Squidly; sh /work/tests/run-freshrss-integration.sh && sh /work/tests/run-http-fixture.sh'
+  browser-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node tests/ui-fixture.mjs /tmp/squidly-ui-fixture.html
+      - run: |
+          google-chrome --headless --disable-background-networking --no-first-run --no-default-browser-check --user-data-dir="$(mktemp -d)" --virtual-time-budget=7000 --dump-dom file:///tmp/squidly-ui-fixture.html > /tmp/squidly-ui-result.html
+          grep -q '<p id="result">PASS:' /tmp/squidly-ui-result.html
