@@ -6,7 +6,7 @@ require LIB_PATH.'/lib_rss.php';
 require FRESHRSS_PATH.'/extensions/xExtension-Squidly/vendor/autoload.php';
 
 use Squidly\App;
-use Squidly\Auth\Scopes;
+use Squidly\Auth\{KeyMaterial,Scopes};
 use Squidly\Events\{Delivery,Outbox,Service};
 use Squidly\Reader\Reader;
 
@@ -21,6 +21,7 @@ Minz_Translate::init();
 FreshRSS_Context::initUser('alice');
 
 $settings = App::settings();
+if (($argv[1] ?? null) === 'prepare') KeyMaterial::initialize($settings->dataDir);
 $store = App::store();
 $outbox = new Outbox($settings->dataDir, $store);
 $fixtureFile = $settings->dataDir.'/fixture-recovery.json';
