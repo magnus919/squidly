@@ -6,7 +6,7 @@ require LIB_PATH.'/lib_rss.php';
 require FRESHRSS_PATH.'/extensions/xExtension-Squidly/vendor/autoload.php';
 
 use Squidly\App;
-use Squidly\Auth\Scopes;
+use Squidly\Auth\{KeyMaterial,Scopes};
 use Squidly\Events\{Delivery,Outbox,Service};
 use Squidly\Reader\Reader;
 
@@ -21,6 +21,7 @@ Minz_Translate::init();
 FreshRSS_Context::initUser('alice');
 
 $settings = App::settings();
+if (($argv[1] ?? null) === 'prepare') KeyMaterial::initialize($settings->dataDir);
 $store = App::store();
 $outbox = new Outbox($settings->dataDir, $store);
 $fixtureFile = $settings->dataDir.'/fixture-recovery.json';
@@ -70,9 +71,18 @@ if (($argv[1] ?? null) === 'prepare') {
     exit;
 }
 
-if (($argv[1] ?? null) !== 'resume') throw new InvalidArgumentException('Use prepare or resume.');
+$phase = $argv[1] ?? null;
+if (!in_array($phase, ['resume','rollback'], true)) throw new InvalidArgumentException('Use prepare, resume or rollback.');
 $fixture = json_decode(file_get_contents($fixtureFile), true, flags:JSON_THROW_ON_ERROR);
-unlink($fixtureFile);
+if ($phase === 'rollback') {
+    verify($store->authorize($fixture['token'], $settings->resource, time()) === null, 'extension rollback preserves revocation');
+    verify(FreshRSS_Factory::createEntryDao('alice')->searchById($fixture['id'])?->id() === $fixture['id'],
+        'extension rollback preserves the FreshRSS article');
+    verify($outbox->process('alice', $receiver)['sent'] === 0 && $receiver->received === [],
+        'rolled-back extension cannot deliver revoked work');
+    unlink($fixtureFile);
+    exit;
+}
 $principal = $store->authorize($fixture['token'], $settings->resource, time());
 verify($principal?->user === 'alice', 'replacement container authorizes the existing grant');
 verify((new Reader($principal))->getArticle($fixture['id'])['id'] === $fixture['id'], 'replacement container reads persisted article');

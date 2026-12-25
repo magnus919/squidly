@@ -10,4 +10,6 @@ php cli/create-user.php --user=alice --password=synthetic-alice-password --api-p
 php cli/create-user.php --user=bob --password=synthetic-bob-password --api-password=synthetic-bob-api --no-default-feeds
 cp -R "${SQUIDLY_TEST_EXTENSION_DIR:-/work/xExtension-Squidly}" extensions/
 php -r '$p="data/config.php";$c=require $p;$c["extensions_enabled"]["Squidly"]=true;file_put_contents($p,"<?php return ".var_export($c,true).";");'
-php /work/tests/freshrss-integration.php
+if [ "${1:-}" != --install-only ]; then
+    php /work/tests/freshrss-integration.php
+fi
