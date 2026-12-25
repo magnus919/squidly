@@ -110,7 +110,7 @@ final class Service {
     public static function afterRefresh(array $feeds,int $count):void{
         if(!self::available())return;
         try{
-            $user=\Minz_User::name();if(!is_string($user)||$user===\Minz_User::INTERNAL_USER||!App::activeUser($user))return;
+            $user=\Minz_User::name();if(!is_string($user)||$user===\Minz_User::INTERNAL_USER||!App::activeRefreshUser($user))return;
             $result=self::local()->flushCommitted($user);
             if($result['failed']>0)\Minz_Log::warning('Squidly: '.$result['failed'].' event deliveries failed; see connected apps.');
         }catch(\Throwable){\Minz_Log::warning('Squidly event processing could not finish. FreshRSS refresh remains independent.');}
