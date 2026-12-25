@@ -30,7 +30,16 @@ A December 25, 2026 test on [the verified package](https://github.com/magnus919/
 | WebSub | Observed to queued | 1 | 0 | 0 | 0 |
 | WebSub | Queued to HTTP acknowledgment | 1 | 1 | 1 | 1 |
 
-The timestamps have one-second resolution. The native polling tail includes waiting for a subsequent delivery pass after the per-refresh budget was reached. This snapshot covers receiver acknowledgment only. Publisher-to-ingestion timing, assistant wakes, and live renewal need separate evidence.
+The server timestamps have one-second resolution. The native polling tail includes waiting for a subsequent delivery pass after the per-refresh budget was reached.
+
+The ChatGPT Dot reported the same 19 event IDs across five native wakes. Four wakes covered the 18 Hacker News events in groups of 1, 1, 13, and 3. The Medium event generated its own wake. Every reported ID matched a receiver acknowledgment, with no missing, unexpected, or duplicated IDs in this sample.
+
+| Ingestion | Event timestamp to ChatGPT receipt, seconds | Samples | p50 | p95 | Max |
+|---|---|---:|---:|---:|---:|
+| Native poll | Hacker News test feed | 18 | 6.3 | 65.1 | 65.1 |
+| WebSub | Medium test feed | 1 | 1.0 | 1.0 | 1.0 |
+
+These durations use the event timestamps and receipt times reported by the Dot. They exclude publisher-to-ingestion latency. The single WebSub observation cannot establish a steady-state percentile. The test reused the pre-existing Hacker News subscription after the extension upgrade. Separate evidence is required for automatic OAuth refresh and subscription renewal.
 
 ## Live acceptance procedure
 
