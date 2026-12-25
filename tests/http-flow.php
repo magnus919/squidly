@@ -50,10 +50,17 @@ $r=request($c,$s->base.'/i/?c=auth&a=login',['username'=>'alice','passwordPlain'
 check(in_array($r['status'],[302,303],true),'native form login accepted');
 $r=request($c,location($r,$s));$f=fields($r['body']);
 check($r['status']===200&&str_contains($r['body'],'Connect to Squidly')&&isset($f['_csrf'],$f['nonce']),'logged-in account sees consent');
+$origin=$codex?'http://127.0.0.1:52546':'https://chatgpt.com';
+check(str_contains($r['headers']['content-security-policy']??'',"'self' ".$origin),'consent permits exact verified callback origin');
+$firstNonce=$f['nonce'];$again=request($c,$url);$f=fields($again['body']);
+check($f['nonce']===$firstNonce,'refresh retains same pending consent');
+
 $r=request($c,$s->authorize,['decision'=>'allow','_csrf'=>$f['_csrf'],'nonce'=>$f['nonce']]);
-check(in_array($r['status'],[302,303],true)&&str_starts_with($r['headers']['location']??'',$q['redirect_uri'].'?'),'consent returns registered client redirect');
+check($r['status']===303&&str_starts_with($r['headers']['location']??'',$q['redirect_uri'].'?'),'consent returns registered client via 303 GET redirect');
 parse_str(parse_url($r['headers']['location'],PHP_URL_QUERY),$reply);
 check(($reply['state']??null)===$q['state']&&($reply['iss']??null)===$s->issuer&&isset($reply['code']),'consent returns code, state and issuer');
+$duplicate=request($c,$s->authorize,['decision'=>'allow','_csrf'=>$f['_csrf'],'nonce'=>$f['nonce']]);
+check($duplicate['status']===409&&str_contains($duplicate['body'],'Authorization already sent'),'duplicate consent does not issue another code');
 $form=['grant_type'=>'authorization_code','code'=>$reply['code'],'redirect_uri'=>$q['redirect_uri'],'client_id'=>$q['client_id'],'code_verifier'=>$verifier,'resource'=>$s->resource];
 $r=request(client(),$s->token,$form);$token=json_decode($r['body'],true);
 check($r['status']===200&&isset($token['access_token'],$token['refresh_token']),'real HTTP token exchange');
@@ -72,6 +79,7 @@ $r=request($c,$s->base.'/i/?c=squidly&a=account',['_csrf'=>$f['_csrf'],'grant'=>
 check($r['status']===303,'connected app revocation accepted');
 $r=request(client(),$s->resource,$rpc,['Authorization: Bearer '.$renewed['access_token'],'Content-Type: application/json','Accept: application/json, text/event-stream']);
 check($r['status']===401,'renewed access revoked from connected-apps UI');
+$q['state']='synthetic-next-state';$url=$s->authorize.'&'.http_build_query($q);
 $r=request($c,$url);$f=fields($r['body']);
 check($r['status']===200&&isset($f['_csrf'],$f['nonce']),'subsequent consent is explicit');
 $r=request($c,$s->authorize,['decision'=>'deny','_csrf'=>$f['_csrf'],'nonce'=>$f['nonce']]);
