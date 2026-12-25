@@ -1,0 +1,23 @@
+name: Squidly verification
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  oauth-foundation:
+    strategy:
+      matrix:
+        php: ['8.2', '8.4', '8.5']
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: curl, pdo_sqlite, openssl
+          coverage: none
+      - run: composer install --working-dir=xExtension-Squidly --no-interaction --no-plugins --no-scripts --prefer-dist
+      - run: composer audit --working-dir=xExtension-Squidly --no-interaction --no-plugins
+      - run: find xExtension-Squidly tests -path '*/vendor' -prune -o -name '*.php' -print0 | xargs -0 -n1 php -l
+      - run: php tests/oauth-foundation.php

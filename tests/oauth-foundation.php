@@ -1,0 +1,80 @@
+<?php
+declare(strict_types=1);
+require dirname(__DIR__).'/xExtension-Squidly/vendor/autoload.php';
+use Squidly\Settings;
+use Squidly\Auth\{KeyMaterial,Store,OAuth,Scopes};
+use Nyholm\Psr7\ServerRequest;
+
+function check(bool $value,string $label): void { if (!$value) throw new RuntimeException($label); echo "PASS $label\n"; }
+function expectFailure(callable $op,string $label): void { try {$op();}catch(Throwable){check(true,$label);return;} throw new RuntimeException("Expected failure: ".$label); }
+function b64url(string $b):string{return rtrim(strtr(base64_encode($b),'+/','-_'),'=');}
+function request(string $uri,array $q):ServerRequest {return (new ServerRequest('GET',$uri))->withQueryParams($q);}
+function params(string $uri):array{parse_str(parse_url($uri,PHP_URL_QUERY)??'', $p);return $p;}
+function body($r):array{return json_decode((string)$r->getBody(),true,flags:JSON_THROW_ON_ERROR);}
+
+$dir=sys_get_temp_dir().'/squidly-test-'.bin2hex(random_bytes(8));
+mkdir($dir,0700);
+try {
+  KeyMaterial::initialize($dir);
+  $s=new Settings('https://rss.example.test',$dir);
+  $store=new Store($dir);
+  $store->register('chatgpt-test','Test assistant','https://client.example.test/callback');
+  $active=static fn(?string $u):bool=>in_array($u,['alice','bob'],true);
+  $fresh=static fn()=>new OAuth($s,$store,$active);
+  check($s->protectedResource()['resource']===$s->resource,'resource metadata bound to configured site');
+  expectFailure(fn()=>new Settings('http://rss.example.test',$dir),'insecure public URL denied');
+  expectFailure(fn()=>new Settings('https://user:pass@rss.example.test',$dir),'URL credentials denied');
+  expectFailure(fn()=>$store->register('bad-client','Bad','http://client.example.test/callback'),'untrusted redirect scheme denied');
+  $verifier=b64url(random_bytes(40));
+  $query=['response_type'=>'code','client_id'=>'chatgpt-test','redirect_uri'=>'https://client.example.test/callback','scope'=>Scopes::READ.' '.Scopes::EVENTS,
+      'state'=>'test-state','code_challenge'=>b64url(hash('sha256',$verifier,true)),'code_challenge_method'=>'S256','resource'=>$s->resource];
+  expectFailure(fn()=>$fresh()->authorization(request($s->authorize,array_replace($query,['resource'=>'https://other.example.test/mcp']))),'wrong audience request rejected');
+  expectFailure(fn()=>$fresh()->authorization(request($s->authorize,array_replace($query,['redirect_uri'=>'https://other.example.test/callback']))),'unregistered redirect rejected');
+  expectFailure(fn()=>$fresh()->authorization(request($s->authorize,array_replace($query,['code_challenge_method'=>'plain']))),'PKCE downgrade rejected');
+
+  $o=$fresh();$a=$o->authorization(request($s->authorize,$query));
+  $approved=$o->complete($a,'alice',true);
+  $callback=params($approved->getHeaderLine('Location'));
+  check($callback['state']==='test-state'&&$callback['iss']===$s->issuer&&!empty($callback['code']),'explicit consent issues code and preserves state/issuer');
+  $exchange=['grant_type'=>'authorization_code','client_id'=>'chatgpt-test','redirect_uri'=>$query['redirect_uri'],'code'=>$callback['code'],'code_verifier'=>$verifier,'resource'=>$s->resource];
+  $tokenRequest=static fn(array $data)=>(new ServerRequest('POST',$s->token))->withParsedBody($data);
+  check($fresh()->token($tokenRequest(array_replace($exchange,['code_verifier'=>b64url(random_bytes(40))])))->getStatusCode()===400,'incorrect PKCE verifier rejected');
+  $r=$fresh()->token($tokenRequest($exchange));
+  check($r->getStatusCode()===200,'authorization code exchanged through maintained library');
+  $t=body($r);
+  check(!empty($t['access_token'])&&!empty($t['refresh_token']),'access and renewable token returned');
+  $bearer=static fn(string $token)=>(new ServerRequest('POST',$s->resource,['Authorization'=>'Bearer '.$token]));
+  $principal=$fresh()->authenticate($bearer($t['access_token']));
+  check($principal?->user==='alice' && $principal->client==='chatgpt-test','principal resolves from persisted grant');
+  $principal->require(Scopes::READ);
+  expectFailure(fn()=>$principal->require(Scopes::ORGANIZE),'read grant cannot mutate reading state');
+  check($store->authorize($t['access_token'],'https://other.example.test/',time())===null,'access token audience checked');
+  check($fresh()->token($tokenRequest($exchange))->getStatusCode()===400,'code cannot be exchanged twice');
+  check($store->listGrants('bob')===[]&&!$store->revokeGrant('bob',$principal->grant),'other account cannot revoke or list grant');
+
+  $refresh=['grant_type'=>'refresh_token','client_id'=>'chatgpt-test','refresh_token'=>$t['refresh_token'],'resource'=>$s->resource];
+  $rr=$fresh()->token($tokenRequest($refresh));
+  check($rr->getStatusCode()===200,'refresh works across new service instance');
+  $new=body($rr);
+  $p2=$fresh()->authenticate($bearer($new['access_token']));
+  check($p2?->grant===$principal->grant,'refresh keeps same durable consent grant');
+  check($fresh()->authenticate($bearer($t['access_token']))===null,'refresh invalidates previous access token');
+  check($fresh()->token($tokenRequest($refresh))->getStatusCode()===400,'consumed refresh token cannot be replayed');
+  check($fresh()->authenticate($bearer($new['access_token']))===null,'refresh token replay invalidates grant family');
+
+  $o=$fresh();$a=$o->authorization(request($s->authorize,$query));$b=$o->complete($a,'bob',true);
+  $ex2=array_replace($exchange,['code'=>params($b->getHeaderLine('Location'))['code']]);
+  $tb=body($fresh()->token($tokenRequest($ex2)));
+  $pb=$fresh()->authenticate($bearer($tb['access_token']));
+  check($pb?->user==='bob','second account receives separate grant');
+  check($store->revokeGrant('bob',$pb->grant),'own consent revoked');
+  check($fresh()->authenticate($bearer($tb['access_token']))===null,'revoked access rejected immediately');
+  check($fresh()->token($tokenRequest(array_replace($refresh,['refresh_token'=>$tb['refresh_token']])))->getStatusCode()===400,'revoked grant cannot refresh');
+  $o=$fresh();$a=$o->authorization(request($s->authorize,$query));
+  $denied=$o->complete($a,'alice',false);
+  check((params($denied->getHeaderLine('Location'))['error']??null)==='access_denied','declined consent returns OAuth denial');
+} finally {
+  // Only test-owned, disposable synthetic storage.
+  foreach (glob($dir.'/{*,.[!.]*}',GLOB_BRACE) as $f) if (is_file($f)) unlink($f);
+  rmdir($dir);
+}
