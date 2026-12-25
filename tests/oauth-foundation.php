@@ -3,10 +3,26 @@ declare(strict_types=1);
 require dirname(__DIR__).'/xExtension-Squidly/vendor/autoload.php';
 use Squidly\Settings;
 use Squidly\Auth\{KeyMaterial,Store,OAuth,Scopes};
+use League\OAuth2\Server\Exception\OAuthServerException;
 use Nyholm\Psr7\ServerRequest;
 
 function check(bool $value,string $label): void { if (!$value) throw new RuntimeException($label); echo "PASS $label\n"; }
-function expectFailure(callable $op,string $label): void { try {$op();}catch(Throwable){check(true,$label);return;} throw new RuntimeException("Expected failure: ".$label); }
+function expectFailure(callable $operation, string $exception, string $label, ?string $oauthError = null): void {
+    try {
+        $operation();
+    } catch (Throwable $error) {
+        if (!$error instanceof $exception) {
+            throw new RuntimeException($label . ': expected ' . $exception . ', received ' . $error::class, 0, $error);
+        }
+        if ($oauthError !== null) {
+            check($error instanceof OAuthServerException && $error->getErrorType() === $oauthError, $label);
+        } else {
+            check(true, $label);
+        }
+        return;
+    }
+    throw new RuntimeException('Expected failure: ' . $label);
+}
 function b64url(string $b):string{return rtrim(strtr(base64_encode($b),'+/','-_'),'=');}
 function request(string $uri,array $q):ServerRequest {return (new ServerRequest('GET',$uri))->withQueryParams($q);}
 function params(string $uri):array{parse_str(parse_url($uri,PHP_URL_QUERY)??'', $p);return $p;}
@@ -22,15 +38,15 @@ try {
   $active=static fn(?string $u):bool=>in_array($u,['alice','bob'],true);
   $fresh=static fn()=>new OAuth($s,$store,$active);
   check($s->protectedResource()['resource']===$s->resource,'resource metadata bound to configured site');
-  expectFailure(fn()=>new Settings('http://rss.example.test',$dir),'insecure public URL denied');
-  expectFailure(fn()=>new Settings('https://user:pass@rss.example.test',$dir),'URL credentials denied');
-  expectFailure(fn()=>$store->register('bad-client','Bad','http://client.example.test/callback'),'untrusted redirect scheme denied');
+  expectFailure(fn()=>new Settings('http://rss.example.test',$dir),InvalidArgumentException::class,'insecure public URL denied');
+  expectFailure(fn()=>new Settings('https://user:pass@rss.example.test',$dir),InvalidArgumentException::class,'URL credentials denied');
+  expectFailure(fn()=>$store->register('bad-client','Bad','http://client.example.test/callback'),InvalidArgumentException::class,'untrusted redirect scheme denied');
   $verifier=b64url(random_bytes(40));
   $query=['response_type'=>'code','client_id'=>'chatgpt-test','redirect_uri'=>'https://client.example.test/callback','scope'=>Scopes::READ.' '.Scopes::EVENTS,
       'state'=>'test-state','code_challenge'=>b64url(hash('sha256',$verifier,true)),'code_challenge_method'=>'S256','resource'=>$s->resource];
-  expectFailure(fn()=>$fresh()->authorization(request($s->authorize,array_replace($query,['resource'=>'https://other.example.test/mcp']))),'wrong audience request rejected');
-  expectFailure(fn()=>$fresh()->authorization(request($s->authorize,array_replace($query,['redirect_uri'=>'https://other.example.test/callback']))),'unregistered redirect rejected');
-  expectFailure(fn()=>$fresh()->authorization(request($s->authorize,array_replace($query,['code_challenge_method'=>'plain']))),'PKCE downgrade rejected');
+  expectFailure(fn()=>$fresh()->authorization(request($s->authorize,array_replace($query,['resource'=>'https://other.example.test/mcp']))),OAuthServerException::class,'wrong audience request rejected','invalid_request');
+  expectFailure(fn()=>$fresh()->authorization(request($s->authorize,array_replace($query,['redirect_uri'=>'https://other.example.test/callback']))),OAuthServerException::class,'unregistered redirect rejected','invalid_request');
+  expectFailure(fn()=>$fresh()->authorization(request($s->authorize,array_replace($query,['code_challenge_method'=>'plain']))),OAuthServerException::class,'PKCE downgrade rejected','invalid_request');
 
   $o=$fresh();$a=$o->authorization(request($s->authorize,$query));
   $approved=$o->complete($a,'alice',true);
@@ -47,7 +63,7 @@ try {
   $principal=$fresh()->authenticate($bearer($t['access_token']));
   check($principal?->user==='alice' && $principal->client==='chatgpt-test','principal resolves from persisted grant');
   $principal->require(Scopes::READ);
-  expectFailure(fn()=>$principal->require(Scopes::ORGANIZE),'read grant cannot mutate reading state');
+  expectFailure(fn()=>$principal->require(Scopes::ORGANIZE),DomainException::class,'read grant cannot mutate reading state');
   check($store->authorize($t['access_token'],'https://other.example.test/',time())===null,'access token audience checked');
   check($fresh()->token($tokenRequest($exchange))->getStatusCode()===400,'code cannot be exchanged twice');
   check($store->listGrants('bob')===[]&&!$store->revokeGrant('bob',$principal->grant),'other account cannot revoke or list grant');
