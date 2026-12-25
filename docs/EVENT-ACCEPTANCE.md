@@ -46,6 +46,14 @@ Percentiles use nearest rank. Publication-to-receipt uses the timestamp stored f
 
 The test reused the pre-existing Hacker News subscription after the extension upgrade. Separate evidence is required for automatic OAuth refresh and subscription renewal.
 
+## Lifecycle and recovery evidence
+
+The [OAuth verification matrix](https://github.com/magnus919/squidly/actions/runs/51737339645) covers PHP 8.2, 8.4, and 8.5. A separate PHP process reopens the existing private store, renews the original grant, and records its successful refresh time. The suite checks refresh rotation, replay handling, and account isolation.
+
+The packaged integration job on FreshRSS 1.31.1 uses the same persistent volume across separate baseline, candidate, and rollback containers. The test stages a committed event and encounters a temporary receiver failure before replacing the container. The replacement reads through the existing grant and extends the original subscription expiry without changing its ID. The event's attempt count and retry deadline persist. The test checks that the delivery waits until due, then advances the fixture retry schedule and reconciles one acknowledgment of the original event ID. Separate fixtures verify that expired or revoked authority stops pending delivery, fresh consent restores only the newly granted access, and extension rollback preserves the article and revocation.
+
+In production on FreshRSS 1.31.1 and PHP 8.5.13, the existing ChatGPT connection continued reading after an extension-only swap and kept the original Hacker News subscription. The client exposes event receipts and active or paused state. Its in-place subscription update has no explicit expiry-extension control, so automatic platform subscription renewal needs separate observation. Connected Apps records successful OAuth refresh independently of event subscription renewal.
+
 ## Live acceptance procedure
 
 Use an explicitly approved FreshRSS staging instance, test account, and ChatGPT connector with a non-sensitive public feed. Record the package commit and instance version. Confirm that the full CI run for the candidate main commit passed, including the packaged upgrade and rollback rehearsal. Download the `squidly-tested-<commit>` artifact from that run and verify `squidly.tar.gz` using the bundled SHA-256 checksum before deploying. The artifact contains the tested extension archive and expires after 14 days.
