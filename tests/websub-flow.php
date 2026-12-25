@@ -7,7 +7,8 @@ require FRESHRSS_PATH.'/extensions/xExtension-Squidly/vendor/autoload.php';
 
 use Squidly\App;
 use Squidly\Auth\{Principal,Scopes};
-use Squidly\Events\Outbox;
+use Squidly\Events\{Delivery,Outbox};
+use Squidly\Reader\Reader;
 
 function verify(bool $condition, string $label): void {
     if (!$condition) throw new RuntimeException($label);
@@ -27,9 +28,9 @@ $feed->_categoryId($category);
 $feedId=FreshRSS_Factory::createFeedDao('alice')->addFeedObject($feed);
 verify(is_int($feedId)&&$feedId>0,'feed seeded');
 $store->register('websub-fixture','Fixture only','https://client.example.test/callback');
-$grant=$store->createGrant('alice','websub-fixture',$settings->resource,[Scopes::EVENTS],time());
+$grant=$store->createGrant('alice','websub-fixture',$settings->resource,[Scopes::READ,Scopes::EVENTS],time());
 $outbox=new Outbox($settings->dataDir,$store);
-$principal=new Principal('alice','websub-fixture',$grant,[Scopes::EVENTS]);
+$principal=new Principal('alice','websub-fixture',$grant,[Scopes::READ,Scopes::EVENTS]);
 $sub=$outbox->upsert($principal,'https://receiver.example.test/websub','fixture-only',$feedId,null,time()+600,(int)(microtime(true)*1000000));
 
 // Seed the normal FreshRSS subscriber state inside the isolated fixture.
@@ -91,6 +92,52 @@ for($index=2;$index<=4;$index++){
 }
 $history=array_values(array_filter($outbox->history('alice')['recent'],static fn(array $row):bool=>$row['subscription_id']===$sub));
 verify(count($history)===4&&array_sum(array_column($history,'attempts'))===4,'four native pushes produce four attempted event IDs');
+
+// Push a burst through the native handler, then reconcile the committed feed with
+// a healthy recording receiver. The isolated callback initially cannot connect.
+verify(preg_match('~<entry>.*?</entry>~s',$atom,$match)===1,'burst entry template found');
+$entries='';
+for($index=1;$index<=24;$index++){
+    $entries.=str_replace(
+        ['urn:squidly:websub:one','Signed fixture entry','https://example.test/fixture-entry'],
+        ['urn:squidly:websub:burst:'.$index,'Burst entry '.$index,'https://example.test/burst/'.$index],
+        $match[0]
+    );
+}
+$burst=str_replace($match[0],$entries,$atom);
+curl_setopt($callback,CURLOPT_POSTFIELDS,$burst);
+curl_setopt($callback,CURLOPT_HTTPHEADER,['Content-Type: application/atom+xml',
+    'X-Hub-Signature: sha256='.hash_hmac('sha256',$burst,$secret)]);
+$reply=curl_exec($callback);
+verify(curl_getinfo($callback,CURLINFO_RESPONSE_CODE)===200&&$reply==="Done: 1\n",'native handler accepts one push with 24 entries');
+
+$committed=(new Reader($principal))->search(feed:$feedId,limit:50)['articles'];
+verify(count($committed)===28,'FreshRSS stores the four sequential entries and all 24 burst entries');
+$expected=array_map(static fn(array $entry):string=>'evt_'.hash('sha256',$sub.'|'.$entry['id']),$committed);
+$history=array_values(array_filter($outbox->history('alice')['recent'],static fn(array $row):bool=>$row['subscription_id']===$sub));
+$queued=array_column($history,'event_id');
+sort($expected);
+sort($queued);
+verify($queued===$expected,'native WebSub outbox has exactly one event ID for each committed entry');
+$attempted=array_sum(array_column($history,'attempts'))-4;
+verify($attempted>0&&$attempted<=12,'native refresh keeps its per-refresh attempt budget during the burst');
+
+$db=new PDO('sqlite:'.$settings->dataDir.'/events.sqlite',options:[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+$db->prepare('UPDATE deliveries SET next_at=? WHERE subscription_id=? AND delivered=0')->execute([time(),$sub]);
+$receiver=new class implements Delivery {
+    public array $acknowledged=[];
+    public function post(string $url,array $headers,string $body):array {
+        $this->acknowledged[]=json_decode($body,true,flags:JSON_THROW_ON_ERROR)['eventId'];
+        return ['status'=>200,'body'=>''];
+    }
+};
+for($refresh=0;$refresh<3;$refresh++)$outbox->process('alice',$receiver);
+$acknowledged=$receiver->acknowledged;
+sort($acknowledged);
+verify($acknowledged===$expected,'receiver acknowledges every native WebSub event exactly once after recovery');
+$reply=curl_exec($callback);
+verify(curl_getinfo($callback,CURLINFO_RESPONSE_CODE)===200&&$reply==="Done: 1\n",'native handler accepts burst replay');
+verify($outbox->process('alice',$receiver)['sent']===0,'burst replay creates no additional delivery');
 
 // Polling uses FreshRSS's own fetch path and a loopback publisher only inside this isolated container.
 Minz_ExtensionManager::init();
