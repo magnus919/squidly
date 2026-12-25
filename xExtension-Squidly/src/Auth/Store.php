@@ -35,6 +35,15 @@ CREATE TABLE IF NOT EXISTS tokens (
  scope TEXT NOT NULL, expires_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1)),
  PRIMARY KEY(kind,digest)
 );
+CREATE TABLE IF NOT EXISTS grant_renewal (
+ grant_id TEXT PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE,
+ renewed_at INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS clear_revoked_grant_renewal AFTER UPDATE OF revoked ON grants
+WHEN NEW.revoked=1
+BEGIN
+ DELETE FROM grant_renewal WHERE grant_id=NEW.id;
+END;
 CREATE INDEX IF NOT EXISTS tokens_grant ON tokens(grant_id);
 CREATE INDEX IF NOT EXISTS grants_user ON grants(username);
 SQL);
@@ -101,7 +110,12 @@ SQL);
     }
 
     public function listGrants(string $user): array {
-        return $this->run('SELECT g.id,c.name AS client_name,g.scopes,g.created_at FROM grants g JOIN clients c ON c.id=g.client_id WHERE g.username=? AND g.revoked=0 AND c.enabled=1 ORDER BY g.created_at DESC', [$user])->fetchAll();
+        return $this->run('SELECT g.id,c.name AS client_name,g.scopes,g.created_at,r.renewed_at FROM grants g JOIN clients c ON c.id=g.client_id LEFT JOIN grant_renewal r ON r.grant_id=g.id WHERE g.username=? AND g.revoked=0 AND c.enabled=1 ORDER BY g.created_at DESC', [$user])->fetchAll();
+    }
+
+    public function recordRenewal(string $grantId, int $renewedAt): void {
+        $this->run('INSERT INTO grant_renewal(grant_id,renewed_at) VALUES (?,?) ON CONFLICT(grant_id) DO UPDATE SET renewed_at=excluded.renewed_at',
+            [$grantId,$renewedAt]);
     }
 
     public function revokeGrant(string $user, string $id): bool {

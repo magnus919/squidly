@@ -117,7 +117,10 @@ final class FreshExtension_squidly_Controller extends FreshRSS_ActionController 
             }
             $items='';
             foreach($store->listGrants(Minz_User::name()) as $g){
-                $items.='<li><strong>'.App::e($g['client_name']).'</strong> · '.App::e($g['scopes']).'<form method="post" action="'.App::e($account).'">'.$this->formToken().'<input name="grant" type="hidden" value="'.App::e($g['id']).'"><button>Revoke access</button></form></li>';
+                $renewal=$g['renewed_at']===null
+                    ? '<p>No OAuth renewal recorded yet.</p>'
+                    : '<p>Last successful OAuth renewal: <time>'.gmdate(DATE_ATOM,(int)$g['renewed_at']).'</time></p>';
+                $items.='<li><strong>'.App::e($g['client_name']).'</strong> · '.App::e($g['scopes']).$renewal.'<form method="post" action="'.App::e($account).'">'.$this->formToken().'<input name="grant" type="hidden" value="'.App::e($g['id']).'"><button>Revoke access</button></form></li>';
             }
             self::page('Squidly connected apps','<p>Use this MCP server URL in your assistant:</p><p><code>'.App::e($settings->resource).'</code></p><p>Only the apps you explicitly permit get access to this account.</p>'.($items===''?'<p>No connected apps.</p>':'<ul>'.$items.'</ul>').self::deliveryHistory($settings->dataDir,$store,Minz_User::name()));
         }catch(Throwable){self::page('Squidly unavailable','Ask the server administrator to finish Squidly setup.',503);}

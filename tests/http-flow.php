@@ -75,6 +75,7 @@ check($r['status']===200&&str_contains($r['body'],'Squidly connected apps')&&str
 $doc=new DOMDocument();libxml_use_internal_errors(true);$doc->loadHTML($r['body']);$f=[];
 foreach($doc->getElementsByTagName('li') as $li){if(str_contains($li->textContent,$clientName)){$f=fields($doc->saveHTML($li));break;}}
 check(isset($f['_csrf'],$f['grant']),'revocation control rendered for exact grant');
+check(str_contains($r['body'],'Last successful OAuth renewal:'),'connected apps shows successful OAuth renewal');
 $revokedGrant=$f['grant'];
 $r=request($c,$s->base.'/i/?c=squidly&a=account',['_csrf'=>$f['_csrf'],'grant'=>$f['grant']]);
 check($r['status']===303,'connected app revocation accepted');
