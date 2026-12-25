@@ -31,7 +31,8 @@ $store->register('websub-fixture','Fixture only','https://client.example.test/ca
 $grant=$store->createGrant('alice','websub-fixture',$settings->resource,[Scopes::READ,Scopes::EVENTS],time());
 $outbox=new Outbox($settings->dataDir,$store);
 $principal=new Principal('alice','websub-fixture',$grant,[Scopes::READ,Scopes::EVENTS]);
-$sub=$outbox->upsert($principal,'https://receiver.example.test/websub','fixture-only',$feedId,null,time()+600,(int)(microtime(true)*1000000));
+$deliverySecret='whsec_'.base64_encode(random_bytes(32));
+$sub=$outbox->upsert($principal,'https://receiver.example.test/websub',$deliverySecret,$feedId,null,time()+600,(int)(microtime(true)*1000000));
 
 // Seed the normal FreshRSS subscriber state inside the isolated fixture.
 $key=bin2hex(random_bytes(20));
@@ -150,7 +151,7 @@ try {
         $polled->_categoryId($category);
         $pollFeedId=FreshRSS_Factory::createFeedDao('alice')->addFeedObject($polled);
         verify(is_int($pollFeedId)&&$pollFeedId>0,'polling feed seeded');
-        $pollSub=$outbox->upsert($principal,'https://receiver.example.test/polling','fixture-only',$pollFeedId,null,time()+600,(int)(microtime(true)*1000000));
+        $pollSub=$outbox->upsert($principal,'https://receiver.example.test/polling',$deliverySecret,$pollFeedId,null,time()+600,(int)(microtime(true)*1000000));
         $payload=str_replace([$canonical,'urn:squidly:websub:one'],[$feedUrl,'urn:squidly:poll:'.$index],$atom);
         $started=hrtime(true);
         $written=file_put_contents('/tmp/squidly-poll-feeds/feed-'.$index.'.xml',$payload);
