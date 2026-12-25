@@ -52,6 +52,7 @@ The connected assistant can discover tools for reading, organizing saved entries
 - If a subscription's delivery queue is full, Squidly keeps draining due work and queues new candidates for other matching subscriptions. It retries the deferred copy on later refreshes while the candidate remains within its retention window.
 - Inspect FreshRSS's own error logs for Squidly diagnostics. A single failed event must not stop FreshRSS refreshing other feeds. The existing user interface and storage remain independent.
 - Open **Squidly connected apps** to see the latest 50 delivery records and counts from up to 2,000 retained records for your account. The view covers 48 hours, with time and size cleanup on refresh. It keeps event and subscription IDs, status, attempt counts and UTC times, including recent history after unsubscribe. HTTP acknowledgment records the receiver response. Assistant invocation is measured separately. This history starts with newly queued events after upgrading.
+- Clients can renew OAuth access with a valid refresh token and renew event subscriptions before expiry. Squidly caps subscription lifetime at 24 hours. A client that misses renewal must register the subscription again. Reconnect after a revoked grant requires new consent.
 - If a user revokes the grant, future queued delivery is blocked and tokens cease to work. Do not manually alter private databases or keys; use the connected-apps screen.
 
 ## Upgrade or revert
