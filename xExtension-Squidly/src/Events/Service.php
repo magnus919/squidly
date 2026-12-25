@@ -119,11 +119,11 @@ final class Service {
     public function flushCommitted(string $user):array{
         $entries=\FreshRSS_Factory::createEntryDao($user);$feedDao=\FreshRSS_Factory::createFeedDao($user);
         foreach($this->outbox->candidates($user) as $candidate){
-            $entry=$entries->searchById($candidate['article']);
+            // FreshRSS ranks temporary IDs again when committing a batch.
+            $entry=$entries->searchByGuid((int)$candidate['feed'],$candidate['guid']);
             if($entry===null)continue; // not committed, or later removed; TTL bounds retention.
-            if($entry->feedId()!==(int)$candidate['feed']||$entry->guid()!==$candidate['guid']){$this->outbox->discard($user,$candidate['article']);continue;}
             $f=$feedDao->searchById($entry->feedId());if($f===null)continue;
-            $this->outbox->enqueue($candidate,$f->categoryId(),Content::text($entry->title(true),500),time());
+            $this->outbox->enqueue($candidate,$f->categoryId(),Content::text($entry->title(true),500),time(),$entry->id());
         }
         return $this->outbox->process($user,$this->delivery);
     }
