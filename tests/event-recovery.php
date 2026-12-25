@@ -73,6 +73,7 @@ if (($argv[1] ?? null) === 'prepare') {
     $retry = $db->prepare('SELECT attempt,next_at FROM deliveries WHERE subscription_id=? AND delivered=0');
     $retry->execute([$sub]);
     $pending = $retry->fetch(PDO::FETCH_ASSOC);
+    $retry->closeCursor();
     verify($pending !== false && (int)$pending['attempt'] === 1 && (int)$pending['next_at'] > time(),
         'temporary failure persists a scheduled retry');
     $nextAttempt = (int)$pending['next_at'];
@@ -106,6 +107,7 @@ $db = new PDO('sqlite:'.$settings->dataDir.'/events.sqlite', options:[PDO::ATTR_
 $retry = $db->prepare('SELECT attempt,next_at FROM deliveries WHERE subscription_id=? AND delivered=0');
 $retry->execute([$fixture['sub']]);
 $pending = $retry->fetch(PDO::FETCH_ASSOC);
+$retry->closeCursor();
 verify($pending !== false && (int)$pending['attempt'] === 1 && (int)$pending['next_at'] === $fixture['nextAttempt'],
     'retry attempt and schedule survive recreation');
 if ($fixture['nextAttempt'] > time()) {
