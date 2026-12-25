@@ -4,7 +4,7 @@ Your FreshRSS subscriptions, in conversation with your AI assistant.
 
 Squidly is a self-hosted, native FreshRSS extension for persistent AI assistants and other Model Context Protocol (MCP) clients. It is intended to let you connect your own FreshRSS account, curate new arrivals automatically, read and organize articles, and manage subscriptions without leaving your conversation. FreshRSS remains the authoritative reader and identity provider.
 
-**Status: early development.** This is not a usable release yet. Installation and production use will be documented after the end-to-end release gates pass.
+**Status: early development.** This is not a usable release yet. [Pre-release installation instructions](docs/INSTALL.md) are available for isolated testing. Production use awaits the end-to-end release gates.
 
 ## What we intend to deliver
 
