@@ -92,6 +92,19 @@ $expected = 'evt_'.hash('sha256',$fixture['sub'].'|'.$fixture['id']);
 verify($receiver->received === [$expected], 'exact stable event ID acknowledged');
 verify($service->flushCommitted('alice')['sent'] === 0, 'later refresh does not duplicate the event');
 
+$expiring = $fixture['subscription'];
+$expiring['delivery']['url'] = 'https://receiver.example.test/expiry';
+$expiredId = $service->subscription($principal, $expiring, false)['id'];
+$expiredCandidate = $fixture['candidate'];
+$expiredCandidate['observed_us'] = (int)(microtime(true)*1000000);
+verify($outbox->enqueue($expiredCandidate, $fixture['category'], 'Recovery fixture', time()) === 1, 'expiry fixture has one pending event');
+$db = new PDO('sqlite:'.$settings->dataDir.'/events.sqlite', options:[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+$db->prepare('UPDATE subscriptions SET expires_at=? WHERE id=?')->execute([time()-1,$expiredId]);
+verify($service->flushCommitted('alice')['sent'] === 0 && $receiver->received === [$expected], 'expired subscription cannot deliver queued work');
+$expiredHistory = array_filter($outbox->history('alice')['recent'],
+    static fn(array $row): bool => $row['subscription_id'] === $expiredId && $row['state'] === 'expired');
+verify(count($expiredHistory) === 1, 'expired delivery stays visible without delivery authority');
+
 $other = $fixture['subscription'];
 $other['delivery']['url'] = 'https://receiver.example.test/revoke';
 $service->subscription($principal, $other, false);

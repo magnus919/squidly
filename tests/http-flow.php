@@ -75,6 +75,7 @@ check($r['status']===200&&str_contains($r['body'],'Squidly connected apps')&&str
 $doc=new DOMDocument();libxml_use_internal_errors(true);$doc->loadHTML($r['body']);$f=[];
 foreach($doc->getElementsByTagName('li') as $li){if(str_contains($li->textContent,$clientName)){$f=fields($doc->saveHTML($li));break;}}
 check(isset($f['_csrf'],$f['grant']),'revocation control rendered for exact grant');
+$revokedGrant=$f['grant'];
 $r=request($c,$s->base.'/i/?c=squidly&a=account',['_csrf'=>$f['_csrf'],'grant'=>$f['grant']]);
 check($r['status']===303,'connected app revocation accepted');
 $r=request(client(),$s->resource,$rpc,['Authorization: Bearer '.$renewed['access_token'],'Content-Type: application/json','Accept: application/json, text/event-stream']);
@@ -85,4 +86,19 @@ check($r['status']===200&&isset($f['_csrf'],$f['nonce']),'subsequent consent is 
 $r=request($c,$s->authorize,['decision'=>'deny','_csrf'=>$f['_csrf'],'nonce'=>$f['nonce']]);
 parse_str(parse_url($r['headers']['location']??'',PHP_URL_QUERY)??'',$denied);
 check(($denied['error']??null)==='access_denied'&&!isset($denied['code']),'denial does not authorize client');
+$q['state']='synthetic-reconnect';
+$r=request($c,$s->authorize.'&'.http_build_query($q));$f=fields($r['body']);
+check($r['status']===200&&isset($f['_csrf'],$f['nonce']),'reconnect presents new consent after revocation');
+$r=request($c,$s->authorize,['decision'=>'allow','_csrf'=>$f['_csrf'],'nonce'=>$f['nonce']]);
+parse_str(parse_url($r['headers']['location']??'',PHP_URL_QUERY)??'',$reconnect);
+check($r['status']===303&&isset($reconnect['code']),'reconnect issues a code on approval');
+$form['code']=$reconnect['code'];
+$r=request(client(),$s->token,$form);
+$reconnected=json_decode($r['body'],true);
+check($r['status']===200&&isset($reconnected['access_token']),'reconnect exchanges a new code');
+$newPrincipal=$store->authorize($reconnected['access_token'],$s->resource,time());
+check($newPrincipal?->user==='alice'&&$newPrincipal->grant!==$revokedGrant,'re-consent authorizes the original account');
+$r=request(client(),$s->resource,$rpc,['Authorization: Bearer '.$reconnected['access_token'],'Content-Type: application/json','Accept: application/json, text/event-stream','MCP-Protocol-Version: 2025-06-18']);
+check($r['status']===200&&str_contains($r['body'],'get_article'),'reconnected grant can read through MCP');
+check($store->authorize($renewed['access_token'],$s->resource,time())===null,'re-consent leaves the original grant revoked');
 echo "Native HTTPS consent flow passed.\n";
