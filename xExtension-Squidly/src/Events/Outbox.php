@@ -91,16 +91,22 @@ SQL);
         return $this->transaction(function()use($candidate,$category,$title,$now){
             $subs=$this->run('SELECT * FROM subscriptions WHERE username=? AND expires_at>? AND created_us<=? AND (feed IS NULL OR feed=?) AND (category IS NULL OR category=?)',[$candidate['username'],$now,$candidate['observed_us'],$candidate['feed'],$category])->fetchAll();
             $n=0;
+            $deferred=false;
             foreach($subs as $s){
                 if(!$this->active($s,$now))continue;
                 $id='evt_'.hash('sha256',$s['id'].'|'.$candidate['article']);
+                // A prior refresh may already have queued or delivered this event.
+                if($this->run('SELECT 1 FROM deliveries WHERE subscription_id=? AND event_id=?',[$s['id'],$id])->fetchColumn()!==false)continue;
                 $body=json_encode(['eventId'=>$id,'name'=>'article.created','timestamp'=>gmdate(DATE_ATOM,intdiv($candidate['observed_us'],1000000)),
                     'data'=>['article_id'=>$candidate['article'],'feed_id'=>(int)$candidate['feed'],'category_id'=>$category,'title'=>$title],'cursor'=>null],JSON_THROW_ON_ERROR|JSON_INVALID_UTF8_SUBSTITUTE);
                 $queued=(int)$this->run('SELECT count(*) FROM deliveries WHERE subscription_id=? AND delivered=0',[$s['id']])->fetchColumn();
-                if($queued>=5000)throw new \RuntimeException('Delivery queue limit reached.');
+                if($queued>=5000){
+                    $deferred=true;
+                    continue;
+                }
                 $n+=$this->run('INSERT OR IGNORE INTO deliveries(subscription_id,event_id,body,next_at) VALUES (?,?,?,?)',[$s['id'],$id,$body,$now])->rowCount();
             }
-            $this->discard($candidate['username'],$candidate['article']);
+            if(!$deferred)$this->discard($candidate['username'],$candidate['article']);
             return $n;
         });
     }
