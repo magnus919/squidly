@@ -6,6 +6,37 @@ use Squidly\Auth\{KeyMaterial,Store,OAuth,Scopes};
 use League\OAuth2\Server\Exception\OAuthServerException;
 use Nyholm\Psr7\ServerRequest;
 
+// This mode is invoked only by the fixture below. Synthetic tokens cross stdin.
+if (($argv[1] ?? null) === '--renew-after-restart') {
+    $fixture = json_decode(stream_get_contents(STDIN), true, flags: JSON_THROW_ON_ERROR);
+    $settings = new Settings($fixture['base'], $fixture['directory']);
+    $oauth = new OAuth($settings, new Store($settings->dataDir), static fn(?string $user): bool => $user === 'alice');
+    $response = $oauth->token((new ServerRequest('POST', $settings->token))->withParsedBody($fixture['refresh']));
+    echo json_encode(['status' => $response->getStatusCode(), 'tokens' => body($response)], JSON_THROW_ON_ERROR);
+    exit;
+}
+
+function renewInNewProcess(Settings $settings, array $refresh): array {
+    $process = proc_open([PHP_BINARY, __FILE__, '--renew-after-restart'], [
+        0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => STDERR,
+    ], $pipes);
+    if (!is_resource($process)) throw new RuntimeException('Unable to start renewal fixture process.');
+    try {
+        fwrite($pipes[0], json_encode([
+            'base' => $settings->base, 'directory' => $settings->dataDir, 'refresh' => $refresh,
+        ], JSON_THROW_ON_ERROR));
+        fclose($pipes[0]);
+        $result = stream_get_contents($pipes[1]);
+    } finally {
+        foreach ($pipes as $pipe) {
+            if (is_resource($pipe)) fclose($pipe);
+        }
+        $status = proc_close($process);
+    }
+    if ($status !== 0) throw new RuntimeException('Renewal fixture process failed.');
+    return json_decode($result, true, flags: JSON_THROW_ON_ERROR);
+}
+
 function check(bool $value,string $label): void { if (!$value) throw new RuntimeException($label); echo "PASS $label\n"; }
 function expectFailure(callable $operation, string $exception, string $label, ?string $oauthError = null): void {
     try {
@@ -69,9 +100,9 @@ try {
   check($store->listGrants('bob')===[]&&!$store->revokeGrant('bob',$principal->grant),'other account cannot revoke or list grant');
 
   $refresh=['grant_type'=>'refresh_token','client_id'=>'chatgpt-test','refresh_token'=>$t['refresh_token'],'resource'=>$s->resource];
-  $rr=$fresh()->token($tokenRequest($refresh));
-  check($rr->getStatusCode()===200,'refresh works across new service instance');
-  $new=body($rr);
+  $rr=renewInNewProcess($s,$refresh);
+  check($rr['status']===200,'refresh works in a new process using persisted keys and grants');
+  $new=$rr['tokens'];
   $p2=$fresh()->authenticate($bearer($new['access_token']));
   check($p2?->grant===$principal->grant,'refresh keeps same durable consent grant');
   check($fresh()->authenticate($bearer($t['access_token']))===null,'refresh invalidates previous access token');
