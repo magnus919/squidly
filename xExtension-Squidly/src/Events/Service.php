@@ -54,10 +54,20 @@ final class Service {
         $body=json_encode(['type'=>'verification','challenge'=>$challenge],JSON_THROW_ON_ERROR);
         // No event metadata is sent until the exact signed challenge is echoed by the approved receiver.
         try{$r=$this->delivery->post($d['url'],Webhook::headers($challengeId,$id,$body,$d['secret'],time()),$body);}
-        catch(\Throwable){throw new CallbackError();}
+        catch(\Throwable $e){
+            // Hostname only; never log callback path, secret, challenge or article data.
+            $host=parse_url($d['url'],PHP_URL_HOST);
+            $host=is_string($host)&&strlen($host)<254&&preg_match('/^[a-zA-Z0-9.-]+$/D',$host)?$host:'(invalid)';
+            $reason=$e instanceof \DomainException?'destination_policy':'network_failure';
+            error_log('Squidly callback verification rejected: '.$reason.' host='.$host);
+            throw new CallbackError();
+        }
         $returned=json_decode($r['body'],true);
         if($r['status']<200||$r['status']>=300||!is_array($returned)||!is_string($returned['challenge']??null)
-            ||!hash_equals($challenge,$returned['challenge']))throw new CallbackError();
+            ||!hash_equals($challenge,$returned['challenge'])){
+            error_log('Squidly callback verification response rejected: HTTP '.(int)$r['status']);
+            throw new CallbackError();
+        }
         }
         $id=$this->outbox->upsert($p,$d['url'],$d['secret'],$feed,$category,$expires,(int)(microtime(true)*1000000),!$cached);
         return ['id'=>$id,'refreshBefore'=>gmdate(DATE_ATOM,$expires),'cursor'=>null,'truncated'=>false];
@@ -69,7 +79,7 @@ final class Service {
         if(($rpc['jsonrpc']??null)!=='2.0'||$r->getMethod()!=='POST'||!is_array($rpc['params']??[]))return $error(-32600,'Invalid event request',400);
         if(!in_array($version,['','2025-03-26','2025-06-18','2025-11-25','2026-07-28'],true))return $error(-32602,'Unsupported protocol version',400);
         $params=$rpc['params']??[];
-        if($version==='2026-07-28' && ($r->getHeaderLine('Mcp-Method')!==$method||($params['_meta']['io.modelcontextprotocol/protocolVersion']??null)!==$version||!is_array($params['_meta']['io.modelcontextprotocol/clientCapabilities']??null)))return $error(-32602,'Protocol metadata mismatch',400);
+        if($version==='2026-07-28' && ($r->getHeaderLine('Mcp-Method')!==$method||($params['_meta']['io.modelcontextprotocol/protocolVersion']??null)!==$version||!is_array($params['_meta']['io.modelcontextprotocol/clientCapabilities']??null))){error_log('Squidly event request rejected: protocol metadata mismatch');return $error(-32602,'Protocol metadata mismatch',400);}
         if(!self::available()||!Scopes::permit($principal->scopes,Scopes::EVENTS))return $error(-32601,'Events are not available to this connection',404);
         try{
             $self=self::local();
@@ -82,7 +92,7 @@ final class Service {
             if($version==='2026-07-28')$result=(array)$result+['resultType'=>'complete','_meta'=>['io.modelcontextprotocol/serverInfo'=>['name'=>'Squidly','version'=>'0.0.1-dev']]];
             return App::json(['jsonrpc'=>'2.0','id'=>$id,'result'=>$result]);
         }catch(CallbackError $e){return $error(-32015,'Callback verification failed',400,['reason'=>'challenge_failed']);}
-        catch(\DomainException|\InvalidArgumentException $e){return $error(-32602,$e->getMessage(),400);}
+        catch(\DomainException|\InvalidArgumentException $e){error_log('Squidly event request rejected: invalid subscription parameters');return $error(-32602,$e->getMessage(),400);}
         catch(\Throwable){return $error(-32603,'Event request could not be completed',500);}
     }
 
