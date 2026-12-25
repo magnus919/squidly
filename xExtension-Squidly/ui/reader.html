@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Squidly reading queue</title>
+<style>
+:root{color-scheme:light dark;font:15px system-ui,sans-serif;--accent:#567ab6}
+body{margin:0;padding:16px;max-width:900px;margin-inline:auto}
+h1{font-size:21px;margin:0}h2{font-size:18px;margin:0 0 8px}
+header{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:16px}
+button,input{font:inherit;padding:8px;border-radius:7px;border:1px solid GrayText;background:Canvas;color:CanvasText}
+button{cursor:pointer}button:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus-visible{outline:3px solid var(--accent)}
+form{display:flex;gap:8px;flex-wrap:wrap}input{flex:1;min-width:130px}
+#queue{display:grid;gap:8px;margin:12px 0}article{padding:10px;border:1px solid GrayText;border-radius:8px}
+.item-title{font-weight:650;text-align:left;border:0;padding:0;display:block;background:transparent;text-decoration:underline;line-height:1.4}
+.detail{font-size:13px;opacity:.75;margin:5px 0}.actions{display:flex;gap:8px;flex-wrap:wrap}
+#preview{border:1px solid GrayText;border-radius:9px;padding:12px;margin-top:14px}
+#article-text{white-space:pre-wrap;line-height:1.6;max-height:40vh;overflow-y:auto;overflow-wrap:anywhere}
+#loading{min-height:1.2em}#error{color:#c44;font-weight:600}
+</style>
+<header><h1>🐙 Squidly</h1><span>Reading queue</span></header>
+<form id="filters"><input id="query" placeholder="Search saved articles" aria-label="Search saved articles"><label><input type="checkbox" id="unread" checked> Unread</label><label><input type="checkbox" id="starred"> Starred</label><button>Search</button></form>
+<p id="loading" role="status">Connecting to your reader…</p><p id="error" role="alert"></p>
+<section id="preview" hidden><h2 id="article-title"></h2><div id="article-meta" class="detail"></div><div id="article-actions" class="actions"></div><p id="article-text"></p><button id="close-preview">Close preview</button></section>
+<section id="queue" aria-label="Articles"></section><button id="more" hidden>Load more</button>
+<script>
+'use strict';
+let serial=0, origin='*', ready=false, canOrganize=false, cursor=null, filter={}, current=null, busy=false;
+const pending=new Map(), $=id=>document.getElementById(id);
+const post=m=>window.parent.postMessage({jsonrpc:'2.0',...m},origin);
+function ask(method,params){return new Promise((resolve,reject)=>{
+ const id=++serial,t=setTimeout(()=>{pending.delete(id);reject(new Error('The reader did not respond. Try again.'));},20000);
+ pending.set(id,{resolve,reject,t});post({id,method,params});
+});}
+function status(s){$('loading').textContent=s;}
+function err(e){$('error').textContent=e instanceof Error?e.message:String(e);}
+function button(label,call){const b=document.createElement('button');b.type='button';b.textContent=label;b.addEventListener('click',call);return b;}
+function showSize(){if(ready)post({method:'ui/notifications/size-changed',params:{height:Math.ceil(document.documentElement.scrollHeight)}});}
+function unpack(result){if(result?.isError)throw new Error('The operation could not be completed with your current permissions.');const data=result?.structuredContent;if(!data||typeof data!=='object')throw new Error('No reading data was returned.');return data;}
+async function tool(name,args){return unpack(await ask('tools/call',{name,arguments:args}));}
+function applyQueue(data,append=false){
+ if(!Array.isArray(data.articles))return;
+ if(!append)$('queue').replaceChildren();
+ canOrganize=typeof data.can_organize==='boolean'?data.can_organize:canOrganize;
+ cursor=typeof data.next_cursor==='string'?data.next_cursor:null;
+ for(const a of data.articles){
+  if(typeof a.id!=='string')continue;
+  const item=document.createElement('article');
+  const title=button(a.title||'Untitled article',()=>preview(a.id));title.className='item-title';
+  const meta=document.createElement('div');meta.className='detail';meta.textContent=[a.read?'Read':'Unread',a.starred?'★ Starred':'',a.published_at||''].filter(Boolean).join(' · ');
+  item.append(title,meta);$('queue').append(item);
+ }
+ $('more').hidden=!cursor;status($('queue').children.length?'Select an article to preview.':'No articles match these filters.');showSize();
+}
+async function search(append=false){
+ if(!ready||busy)return;busy=true;$('error').textContent='';status('Loading articles…');
+ try{
+  if(!append)filter={query:$('query').value,unread:$('unread').checked,starred:$('starred').checked,limit:20};
+  const args={...filter};if(append&&cursor)args.continuation=cursor;
+  applyQueue(await tool('search_articles',args),append);
+ }catch(e){err(e);status('Unable to load articles.');}finally{busy=false;showSize();}
+}
+async function preview(id){
+ $('error').textContent='';status('Loading article…');try{current=await tool('get_article',{id});renderPreview();status('Article preview');}catch(e){err(e);status('Unable to open article.');}showSize();
+}
+function renderPreview(){
+ const a=current;if(!a)return;$('preview').hidden=false;$('article-title').textContent=a.title||'Untitled article';$('article-meta').textContent=a.published_at||'';
+ $('article-text').textContent=(a.text||'No saved article text.')+(a.truncated?'\n\n[Excerpt ends here]':'');
+ const actions=$('article-actions');actions.replaceChildren();
+ if(canOrganize){
+  actions.append(button(a.read?'Mark unread':'Mark read',()=>change('set_read',{id:a.id,read:!a.read})),button(a.starred?'Unstar':'Star',()=>change('set_star',{id:a.id,starred:!a.starred})));
+ }
+ if(typeof a.source_url==='string'){try{const u=new URL(a.source_url);if(['https:','http:'].includes(u.protocol))actions.append(button('Open original',async()=>{try{await ask('ui/open-link',{url:u.href});}catch(e){err(e);}}));}catch{}}
+}
+async function change(name,args){if(busy)return;busy=true;$('error').textContent='';try{const updated=await tool(name,args);if(current?.id===updated.id){current={...current,...updated};renderPreview();}}catch(e){err(e);}finally{busy=false;await search();}}
+$('filters').addEventListener('submit',e=>{e.preventDefault();search();});
+$('more').addEventListener('click',()=>search(true));
+$('close-preview').addEventListener('click',()=>{$('preview').hidden=true;current=null;showSize();});
+window.addEventListener('message',e=>{
+ if(e.source!==window.parent||origin!=='*'&&e.origin!==origin)return;
+ const m=e.data;if(!m||m.jsonrpc!=='2.0')return;
+ if('id'in m&&pending.has(m.id)){
+  if(origin==='*')origin=e.origin==='null'?'*':e.origin;
+  const p=pending.get(m.id);pending.delete(m.id);clearTimeout(p.t);if(m.error)p.reject(new Error('Host declined the request.'));else p.resolve(m.result);return;
+ }
+ if(!ready)return;
+ if(m.method==='ui/notifications/tool-result'){try{
+  const d=unpack(m.params);filter=d.filters||{};if(typeof filter.query==='string')$('query').value=filter.query;if(typeof filter.unread==='boolean')$('unread').checked=filter.unread;if(typeof filter.starred==='boolean')$('starred').checked=filter.starred;applyQueue(d);
+ }catch(e){err(e);}}
+ if(m.method==='ui/resource-teardown'&&'id'in m){post({id:m.id,result:{}});}
+});
+ask('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'Squidly',version:'0.0.1-dev'},appCapabilities:{}}).then(()=>{ready=true;post({method:'ui/notifications/initialized'});status('Waiting for reading queue…');showSize();}).catch(e=>{err(e);status('Could not connect to the reader.');});
+if('ResizeObserver'in window)new ResizeObserver(showSize).observe(document.body);
+</script>
+</html>
