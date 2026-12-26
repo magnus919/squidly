@@ -360,12 +360,6 @@ $db->prepare("WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids W
 $batchService->processBatches();
 // The subsequent HTTP/WebSub fixture reuses this FreshRSS installation.
 $db->exec("DELETE FROM candidates WHERE username='alice' AND article LIKE 'uncommitted-page-%'");
-// Rehearse the pre-batch predicates while the new package has a queued digest.
-$legacyFilter=$db->prepare('SELECT 1 FROM subscriptions WHERE id=? AND (feed IS NULL OR feed=?) AND (category IS NULL OR category=?)');
-$legacyFilter->execute([$batchSubscription,$feedA,$category['id']]);
-$legacyDelivery=$db->prepare('SELECT 1 FROM deliveries WHERE subscription_id=? AND delivered=0 AND next_at<=?');
-$legacyDelivery->execute([$batchSubscription,time()]);
-check($legacyFilter->fetchColumn()===false&&$legacyDelivery->fetchColumn()===false,'pre-batch extension cannot enqueue or deliver against a batch subscription');
 check(count($batchReceiver->bodies)===1,'worker sends one native batch event to the receiver');
 $digest=json_decode($batchReceiver->bodies[0],true,flags:JSON_THROW_ON_ERROR);
 $batchId=$digest['eventId'];
@@ -450,6 +444,12 @@ $db->prepare('UPDATE batch_subscriptions SET window_start=?,window_end=? WHERE s
 $outbox->enqueue(['username'=>'alice','article'=>'1730000000099998','feed'=>$feedA,'observed_us'=>($raceEnd-1)*1000000],
     $category['id'],'Unsubscribe race article',$raceEnd);
 check($outbox->materializeBatches('alice',$raceEnd)===1,'unsubscribe race starts with a queued batch');
+// Rehearse the old predicates before the first attempt changes any delivery state.
+$legacyFilter=$db->prepare('SELECT 1 FROM subscriptions WHERE id=? AND (feed IS NULL OR feed=?) AND (category IS NULL OR category=?)');
+$legacyFilter->execute([$batchSubscription,$feedA,$category['id']]);
+$legacyDelivery=$db->prepare('SELECT 1 FROM deliveries WHERE subscription_id=? AND delivered=0 AND next_at<=?');
+$legacyDelivery->execute([$batchSubscription,time()]);
+check($legacyFilter->fetchColumn()===false&&$legacyDelivery->fetchColumn()===false,'pre-batch extension cannot enqueue or deliver against a newly queued batch');
 $db->exec(<<<'SQL'
 CREATE TRIGGER fixture_unsubscribe_on_claim AFTER UPDATE OF lease_until ON deliveries
 WHEN NEW.event_id LIKE 'batch_%' AND NEW.lease_until>0 BEGIN
