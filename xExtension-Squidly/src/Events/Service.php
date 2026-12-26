@@ -68,7 +68,9 @@ final class Service {
         if($batch){
             $filters=[self::filterIds($a['feed_ids']??[],$feed),self::filterIds($a['category_ids']??[],$category)];
             if($filters===[[],[]])throw new \InvalidArgumentException('Choose at least one feed or category for a batch.');
-            if(!$remove)$schedule=BatchSchedule::parse($a);
+            if(!$remove&&array_intersect_key($a,array_flip(['cadence','local_time','timezone','interval_minutes']))!==[]){
+                $schedule=BatchSchedule::parse($a);
+            }
             $feed=$category=null;
         }
         $id=Outbox::id($p,$d['url'],$feed,$category,$filters);

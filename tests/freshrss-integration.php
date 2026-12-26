@@ -393,7 +393,10 @@ $db->prepare('UPDATE batches SET next_attempt_at=0 WHERE id=?')->execute([$batch
 $batchService=new Service(new Outbox($settings->dataDir,$store),$batchReceiver);
 $batchService->processBatches();
 check(count($batchReceiver->bodies)===1,'paused retry remains queued across restart');
-check($batchService->subscription($a,$batchRequest,false)['id']===$batchSubscription&&$configure([])['paused']===true,'native renewal keeps subscription identity and pause state');
+$batchRenewal=$batchRequest;
+$batchRenewal['arguments']=array_intersect_key($batchRequest['arguments'],['feed_ids'=>true,'category_ids'=>true]);
+check($batchService->subscription($a,$batchRenewal,false)['id']===$batchSubscription&&$configure([])['paused']===true,
+    'native renewal without a schedule keeps subscription identity, cadence and pause state');
 $newSchedule=$configure(['paused'=>false,'cadence'=>'interval','interval_minutes'=>60]);
 check($newSchedule['paused']===false&&$newSchedule['interval_minutes']===60,'resume and change cadence without reauthorization');
 $batchService->processBatches();
@@ -432,6 +435,28 @@ $retained->execute([$batchId]);
 check((int)$retained->fetchColumn()===0,'idle worker removes past-retention batch metadata');
 $retained->closeCursor();
 fails(fn()=>$batchService->getBatch($a,$batchId,$next),'expired continuation is unavailable');
+$db->prepare('UPDATE subscriptions SET expires_at=? WHERE id=?')->execute([time()-1,$batchSubscription]);
+fails(fn()=>$batchService->subscription($a,$batchRenewal,false),'an expired batch subscription requires a new schedule');
+check($batchService->subscription($a,$batchRequest,false)['id']===$batchSubscription&&$configure([])['pending_count']===0
+    &&$configure([])['paused']===false,'re-registration after expiry resets batch state before cleanup');
+
+$raceEnd=time();
+$db->prepare('UPDATE subscriptions SET created_us=? WHERE id=?')->execute([($raceEnd-2)*1000000,$batchSubscription]);
+$db->prepare('UPDATE batch_subscriptions SET window_start=?,window_end=? WHERE subscription_id=?')->execute([$raceEnd-2,$raceEnd,$batchSubscription]);
+$outbox->enqueue(['username'=>'alice','article'=>'1730000000099998','feed'=>$feedA,'observed_us'=>($raceEnd-1)*1000000],
+    $category['id'],'Unsubscribe race article',$raceEnd);
+check($outbox->materializeBatches('alice',$raceEnd)===1,'unsubscribe race starts with a queued batch');
+$db->exec(<<<'SQL'
+CREATE TRIGGER fixture_unsubscribe_on_claim AFTER UPDATE OF lease_until ON deliveries
+WHEN NEW.event_id LIKE 'batch_%' AND NEW.lease_until>0 BEGIN
+ DELETE FROM subscriptions WHERE id=NEW.subscription_id;
+END;
+SQL);
+$batchService->processBatches();
+$db->exec('DROP TRIGGER fixture_unsubscribe_on_claim');
+check(count($batchReceiver->bodies)===2,'unsubscribe immediately after claim prevents the webhook post');
+$batchService->subscription($a,$batchRequest,false);
+$configure(['paused'=>true]);
 $db->prepare('UPDATE subscriptions SET expires_at=? WHERE id=?')->execute([time()-1,$batchSubscription]);
 $batchService->processBatches();
 $retained=$db->prepare('SELECT count(*) FROM batch_subscriptions WHERE subscription_id=?');

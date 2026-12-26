@@ -108,14 +108,20 @@ SQL);
         if($g===null||$g['username']!==$p->user)throw new \DomainException('Grant is no longer active.');
         $id=self::id($p,$callback,$feed,$category,$batchFilters);
         $this->transaction(function()use($p,$id,$callback,$secret,$feed,$category,$expires,$nowUs,$freshVerification,$batchFilters,$schedule){
-            $count=(int)$this->run('SELECT count(*) FROM subscriptions WHERE username=? AND expires_at>? AND id<>?',[$p->user,time(),$id])->fetchColumn();
+            $now=intdiv($nowUs,1000000);
+            if($batchFilters!==null){
+                $this->run('DELETE FROM subscriptions WHERE id=? AND expires_at<=?',[$id,$now]);
+                if($schedule===null&&$this->run('SELECT 1 FROM batch_subscriptions WHERE subscription_id=?',[$id])->fetchColumn()===false){
+                    throw new \InvalidArgumentException('Provide a schedule to create a batch subscription.');
+                }
+            }
+            $count=(int)$this->run('SELECT count(*) FROM subscriptions WHERE username=? AND expires_at>? AND id<>?',[$p->user,$now,$id])->fetchColumn();
             if($count>=100)throw new \DomainException('Too many active event subscriptions.');
             $this->run('INSERT INTO subscriptions VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET secret=excluded.secret,expires_at=excluded.expires_at',[$id,$p->grant,$p->user,$callback,Crypto::encrypt($secret,$this->key),$batchFilters===null?$feed:self::BATCH_FEED,$category,$nowUs,$expires]);
             if($batchFilters!==null && $schedule!==null){
-                $start=intdiv($nowUs,1000000);
                 $this->run('INSERT OR IGNORE INTO batch_subscriptions(subscription_id,feed_ids,category_ids,schedule,window_start,window_end) VALUES (?,?,?,?,?,?)',
                     [$id,json_encode($batchFilters[0],JSON_THROW_ON_ERROR),json_encode($batchFilters[1],JSON_THROW_ON_ERROR),
-                        json_encode($schedule->options(),JSON_THROW_ON_ERROR),$start,$schedule->next($start)]);
+                        json_encode($schedule->options(),JSON_THROW_ON_ERROR),$now,$schedule->next($now)]);
             }
             if($freshVerification)$this->run('INSERT INTO verifications VALUES (?,?) ON CONFLICT(subscription_id) DO UPDATE SET verified_at=excluded.verified_at',[$id,intdiv($nowUs,1000000)]);
         });
@@ -199,7 +205,8 @@ SQL);
                 ORDER BY COALESCE(x.next_attempt_at,d.next_at),d.event_id LIMIT 1',
                 [$user,$now,$now,$batchOnly===null?-1:(int)$batchOnly,$now,$batchOnly===null?-1:(int)$batchOnly,$now])->fetch();
             if($r===false)return null;
-            $this->run('UPDATE deliveries SET lease_until=? WHERE subscription_id=? AND event_id=?',[$now+60,$r['subscription_id'],$r['event_id']]);
+            $r['lease_until']=$now+60;
+            $this->run('UPDATE deliveries SET lease_until=? WHERE subscription_id=? AND event_id=?',[$r['lease_until'],$r['subscription_id'],$r['event_id']]);
             return $r;
         });
     }
@@ -211,23 +218,39 @@ SQL);
             $r=$this->claim($user,time(),$batchOnly);
             if($r===null)break;
             $sub=$r['subscription_id'];$event=$r['event_id'];
-            if(!$this->active($r,time())){$this->run('DELETE FROM subscriptions WHERE id=?',[$sub]);continue;}
+            if($r['batch_id']===null&&!$this->active($r,time())){$this->run('DELETE FROM subscriptions WHERE id=?',[$sub]);continue;}
             $status=0;
             try{
-                $secret=Crypto::decrypt($r['secret'],$this->key);
                 // Check authorization immediately before disclosing metadata.
-                if(!$this->active($r,time())){$this->run('DELETE FROM subscriptions WHERE id=?',[$sub]);continue;}
-                if($r['batch_id']!==null&&(int)$this->run('SELECT paused FROM batch_subscriptions WHERE subscription_id=?',[$sub])->fetchColumn()===1){
-                    $this->run('UPDATE deliveries SET lease_until=0 WHERE subscription_id=? AND event_id=?',[$sub,$event]);
-                    continue;
+                $live=$r;
+                if($r['batch_id']!==null){
+                    $live=$this->run('SELECT s.*,b.paused FROM deliveries d JOIN subscriptions s ON s.id=d.subscription_id
+                        JOIN batch_subscriptions b ON b.subscription_id=s.id
+                        WHERE d.subscription_id=? AND d.event_id=? AND d.delivered=0 AND d.lease_until=? AND d.lease_until>?',
+                        [$sub,$event,$r['lease_until'],time()])->fetch();
+                    if($live===false)continue;
+                    $now=time();
+                    if((int)$live['expires_at']>$now&&!$this->active($live,$now)){
+                        $this->run('DELETE FROM subscriptions WHERE id=? AND grant_id=?',[$sub,$live['grant_id']]);
+                        continue;
+                    }
+                    if((int)$live['expires_at']<=$now||(int)$live['paused']===1){
+                        $this->run('UPDATE deliveries SET lease_until=0 WHERE subscription_id=? AND event_id=? AND lease_until=?',[$sub,$event,$r['lease_until']]);
+                        continue;
+                    }
+                }elseif(!$this->active($r,time())){
+                    $this->run('DELETE FROM subscriptions WHERE id=?',[$sub]);continue;
                 }
+                $secret=Crypto::decrypt($live['secret'],$this->key);
                 $now=time();
                 $this->run("UPDATE delivery_history SET state='attempted',attempted_at=?,updated_at=?,attempts=attempts+1 WHERE subscription_id=? AND event_id=? AND state IN ('queued','attempted','retry')",[$now,$now,$sub,$event]);
-                $out=$transport->post($r['callback'],Webhook::headers($event,$sub,$r['body'],$secret,time()),$r['body']);
+                $out=$transport->post($live['callback'],Webhook::headers($event,$sub,$r['body'],$secret,time()),$r['body']);
                 $status=$out['status'];
             }catch(\Throwable){$status=0;}
             $state=$this->transaction(function()use($r,$status,$sub,$event){
                 $now=time();
+                if($r['batch_id']!==null&&$this->run('SELECT 1 FROM deliveries WHERE subscription_id=? AND event_id=? AND delivered=0 AND lease_until=?',
+                    [$sub,$event,$r['lease_until']])->fetchColumn()===false)return 'canceled';
                 $attempt=(int)$r['attempt']+1;
                 $transient=$status===0||$status===408||$status===429||$status>=500;
                 $state=match(true){
