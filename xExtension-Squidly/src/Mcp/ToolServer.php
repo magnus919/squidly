@@ -32,6 +32,15 @@ final class ToolServer {
         $b->setCapabilities(new Capabilities(\Squidly\Events\Service::available()&&Scopes::permit($p->scopes,Scopes::EVENTS),Scopes::permit($p->scopes,Scopes::READ)));
         $ro=new ToolAnnotations(readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false);
         $rw=new ToolAnnotations(readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false);
+        if(\Squidly\Events\Service::available()&&\Squidly\Events\Service::batchesEnabled()&&Scopes::permit($p->scopes,Scopes::EVENTS)){
+            $b->addTool(fn(string $batch_id,?string $cursor=null)=>self::result(
+                fn()=>\Squidly\Events\Service::local()->getBatch($p,$batch_id,$cursor),[]),
+                name:'get_event_batch',description:'Page through immutable metadata for an article.batch event owned by this grant. Follow next_cursor.',annotations:$ro);
+            $b->addTool(fn(string $subscription_id,?bool $paused=null,?string $cadence=null,?int $interval_minutes=null,?string $local_time=null,?string $timezone=null)=>self::result(
+                fn()=>\Squidly\Events\Service::local()->configureBatch($p,$subscription_id,$paused,
+                    ['cadence'=>$cadence,'interval_minutes'=>$interval_minutes,'local_time'=>$local_time,'timezone'=>$timezone]),[]),
+                name:'configure_event_batch',description:'Inspect or explicitly change a batch subscription cadence or pause state. Changing cadence retains accumulated articles.',annotations:$rw);
+        }
         if(Scopes::permit($p->scopes,Scopes::READ)){
             $uri='ui://squidly/reader.html';
             $b->addResource(fn()=>new TextResourceContents($uri,McpApps::MIME_TYPE,file_get_contents(dirname(__DIR__,2).'/ui/reader.html'),['ui'=>new UiResourceContentMeta(csp:new UiResourceCsp(),prefersBorder:true)]),$uri,name:'Squidly reading queue',mimeType:McpApps::MIME_TYPE,meta:['ui'=>McpApps::resourceMarker()]);

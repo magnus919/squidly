@@ -20,35 +20,74 @@ final class Service {
     public static function available():bool{
         return self::hosts()!==[]&&defined('Minz_HookType::FeedsAfterActualize')&&extension_loaded('curl');
     }
+    public static function batchesEnabled():bool{
+        return getenv('SQUIDLY_BATCH_EVENTS')==='1';
+    }
     public static function local():self{return new self(new Outbox(App::settings()->dataDir,App::store()),new Webhook(self::hosts()));}
     public static function catalogue():array{
-        return ['events'=>[['name'=>'article.created','description'=>'A new article committed to your FreshRSS account.','delivery'=>['webhook'],
+        $events=[['name'=>'article.created','description'=>'A new article committed to your FreshRSS account.','delivery'=>['webhook'],
             'inputSchema'=>['type'=>'object','properties'=>['feed_id'=>['type'=>'integer','minimum'=>1],'category_id'=>['type'=>'integer','minimum'=>1]],'additionalProperties'=>false],
             'payloadSchema'=>['type'=>'object','properties'=>['article_id'=>['type'=>'string'],'feed_id'=>['type'=>'integer'],'category_id'=>['type'=>'integer'],'title'=>['type'=>'string']],
-                'required'=>['article_id','feed_id','category_id','title'],'additionalProperties'=>false]]]];
+                'required'=>['article_id','feed_id','category_id','title'],'additionalProperties'=>false]]];
+        if(self::batchesEnabled()){
+            $ids=['type'=>'array','items'=>['type'=>'integer','minimum'=>1],'maxItems'=>50,'uniqueItems'=>true];
+            $time=['type'=>'string','format'=>'date-time'];
+            $fields=['article_id'=>['type'=>'string'],'feed_id'=>['type'=>'integer'],'category_id'=>['type'=>'integer'],
+                'published_at'=>['type'=>['string','null']],'ingested_at'=>$time];
+            $payload=['batch_id'=>['type'=>'string'],'window_start'=>$time,'window_end'=>$time,
+                'article_count'=>['type'=>'integer'],'articles'=>['type'=>'array','items'=>['type'=>'object','properties'=>$fields,
+                    'required'=>array_keys($fields),'additionalProperties'=>false]],
+                'next_cursor'=>['type'=>['string','null']]];
+            $events[]=['name'=>'article.batch','description'=>'A scheduled digest of matching new articles. Use get_event_batch to page through all metadata.',
+                'delivery'=>['webhook'],'inputSchema'=>['type'=>'object','properties'=>[
+                    'feed_id'=>['type'=>'integer','minimum'=>1],'category_id'=>['type'=>'integer','minimum'=>1],
+                    'feed_ids'=>$ids,'category_ids'=>$ids,'cadence'=>['type'=>'string','enum'=>['daily','interval']],
+                    'interval_minutes'=>['type'=>'integer','minimum'=>1,'maximum'=>10080],
+                    'local_time'=>['type'=>'string','pattern'=>'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$'],'timezone'=>['type'=>'string']],
+                    'additionalProperties'=>false],
+                'payloadSchema'=>['type'=>'object','properties'=>$payload,'required'=>array_keys($payload),'additionalProperties'=>false]];
+        }
+        return ['events'=>$events];
     }
     public function subscription(Principal $p,array $params,bool $remove):array|object{
         $p->require(Scopes::EVENTS);
-        if(($params['name']??null)!=='article.created'||!is_array($params['arguments']??null)||!is_array($params['delivery']??null))
+        $name=$params['name']??null;
+        $batch=$name==='article.batch'&&self::batchesEnabled();
+        if((!$batch&&$name!=='article.created')||!is_array($params['arguments']??null)||!is_array($params['delivery']??null))
             throw new \InvalidArgumentException('Invalid event subscription.');
         $a=$params['arguments'];$d=$params['delivery'];
-        if(array_diff(array_keys($a),['feed_id','category_id'])!==[]||isset($a['feed_id'],$a['category_id'])
+        $keys=$batch?['feed_id','category_id','feed_ids','category_ids','cadence','interval_minutes','local_time','timezone']:['feed_id','category_id'];
+        if(array_diff(array_keys($a),$keys)!==[]||(!$batch&&isset($a['feed_id'],$a['category_id']))
             ||($d['mode']??null)!=='webhook'||!is_string($d['url']??null)||strlen($d['url'])>2048
             ||($params['cursor']??null)!==null)throw new \InvalidArgumentException('Unsupported subscription filter or delivery.');
         $feed=$a['feed_id']??null;$category=$a['category_id']??null;
         foreach([$feed,$category] as $value)if($value!==null&&(!is_int($value)||$value<1))throw new \InvalidArgumentException('Use an owned feed or category ID.');
         if(!App::activeUser($p->user))throw new \DomainException('Account unavailable.');
         // Unsubscription is allowed even if the originally monitored feed/category has been deleted.
-        $id=Outbox::id($p,$d['url'],$feed,$category);
+        $filters=null;$schedule=null;
+        if($batch){
+            $filters=[self::filterIds($a['feed_ids']??[],$feed),self::filterIds($a['category_ids']??[],$category)];
+            if($filters===[[],[]])throw new \InvalidArgumentException('Choose at least one feed or category for a batch.');
+            if(!$remove)$schedule=BatchSchedule::parse($a);
+            $feed=$category=null;
+        }
+        $id=Outbox::id($p,$d['url'],$feed,$category,$filters);
         if($remove){$this->outbox->forget($p,$id);return (object)[];}
         if($feed!==null&&\FreshRSS_Factory::createFeedDao($p->user)->searchById($feed)===null)throw new \DomainException('Feed not found.');
         if($category!==null&&\FreshRSS_Factory::createCategoryDao($p->user)->searchById($category)===null)throw new \DomainException('Category not found.');
+        foreach($filters[0]??[] as $idForFeed){
+            if(\FreshRSS_Factory::createFeedDao($p->user)->searchById($idForFeed)===null)throw new \DomainException('Feed not found.');
+        }
+        foreach($filters[1]??[] as $idForCategory){
+            if(\FreshRSS_Factory::createCategoryDao($p->user)->searchById($idForCategory)===null)throw new \DomainException('Category not found.');
+        }
         if(!is_string($d['secret']??null))throw new \InvalidArgumentException('Webhook verification secret required.');
         Webhook::realSecret($d['secret']);
-        $ttl=$params['ttlMs']??86400000;
+        $cap=$batch?2592000000:86400000;
+        $ttl=$params['ttlMs']??($batch?604800000:86400000);
         if(!is_int($ttl)||$ttl<60000)throw new \InvalidArgumentException('Invalid subscription lifetime.');
-        $expires=time()+intdiv(min($ttl,86400000),1000);
-        $cached=$this->outbox->verified($p,$d['url'],$d['secret'],$feed,$category,time());
+        $expires=time()+intdiv(min($ttl,$cap),1000);
+        $cached=$this->outbox->verified($p,$d['url'],$d['secret'],$feed,$category,time(),$filters);
         if(!$cached){
         $challenge=bin2hex(random_bytes(24));$challengeId='verify_'.bin2hex(random_bytes(16));
         $body=json_encode(['type'=>'verification','challenge'=>$challenge],JSON_THROW_ON_ERROR);
@@ -69,9 +108,37 @@ final class Service {
             throw new CallbackError();
         }
         }
-        $id=$this->outbox->upsert($p,$d['url'],$d['secret'],$feed,$category,$expires,(int)(microtime(true)*1000000),!$cached);
+        $id=$this->outbox->upsert($p,$d['url'],$d['secret'],$feed,$category,$expires,(int)(microtime(true)*1000000),!$cached,$filters,$schedule);
         return ['id'=>$id,'refreshBefore'=>gmdate(DATE_ATOM,$expires),'cursor'=>null,'truncated'=>false];
     }
+    private static function filterIds(mixed $ids,?int $single):array{
+        if(!is_array($ids)||!array_is_list($ids)||count($ids)>50)throw new \InvalidArgumentException('Provide at most 50 IDs per filter.');
+        if($single!==null)$ids[]=$single;
+        foreach($ids as $id)if(!is_int($id)||$id<1)throw new \InvalidArgumentException('Use positive integer filter IDs.');
+        $ids=array_values(array_unique($ids));
+        if(count($ids)>50)throw new \InvalidArgumentException('Provide at most 50 IDs per filter.');
+        sort($ids,SORT_NUMERIC);
+        return $ids;
+    }
+
+    public function getBatch(Principal $p,string $id,?string $cursor):array{
+        return $this->outbox->getBatch($p,$id,$cursor);
+    }
+
+    public function configureBatch(Principal $p,string $id,?bool $paused,array $options):array{
+        $schedule=array_filter($options,static fn($v)=>$v!==null);
+        return $this->outbox->configureBatch($p,$id,$paused,$schedule===[]?null:BatchSchedule::parse($schedule),time());
+    }
+
+    public function processBatches():void{
+        foreach($this->outbox->batchUsers(time()) as $user){
+            if(!App::activeRefreshUser($user))continue;
+            $this->collectCommitted($user);
+            $this->outbox->materializeBatches($user,time());
+            $this->outbox->process($user,$this->delivery,batchOnly:true);
+        }
+    }
+
     public static function response(Principal $principal,ServerRequestInterface $r,array $rpc):ResponseInterface{
         $id=$rpc['id']??null;$method=$rpc['method']??null;$version=$r->getHeaderLine('MCP-Protocol-Version');
         $error=static fn(int $code,string $message,int $status=200,array $data=[])=>App::json(['jsonrpc'=>'2.0','id'=>$id,'error'=>['code'=>$code,'message'=>$message]+($data===[]?[]:['data'=>$data])],$status);
@@ -117,14 +184,20 @@ final class Service {
     }
 
     public function flushCommitted(string $user):array{
+        $this->collectCommitted($user);
+        return $this->outbox->process($user,$this->delivery,batchOnly:false);
+    }
+
+    private function collectCommitted(string $user):void{
         $entries=\FreshRSS_Factory::createEntryDao($user);$feedDao=\FreshRSS_Factory::createFeedDao($user);
         foreach($this->outbox->candidates($user) as $candidate){
             // FreshRSS ranks temporary IDs again when committing a batch.
             $entry=$entries->searchByGuid((int)$candidate['feed'],$candidate['guid']);
             if($entry===null)continue; // not committed, or later removed; TTL bounds retention.
             $f=$feedDao->searchById($entry->feedId());if($f===null)continue;
-            $this->outbox->enqueue($candidate,$f->categoryId(),Content::text($entry->title(true),500),time(),$entry->id());
+            $published=$entry->explicitDate();
+            $this->outbox->enqueue($candidate,$f->categoryId(),Content::text($entry->title(true),500),time(),$entry->id(),
+                $published===null?null:gmdate(DATE_ATOM,$published));
         }
-        return $this->outbox->process($user,$this->delivery);
     }
 }

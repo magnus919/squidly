@@ -6,7 +6,7 @@ require FRESHRSS_PATH.'/extensions/xExtension-Squidly/vendor/autoload.php';
 use Squidly\App;
 use Squidly\Auth\{KeyMaterial,Scopes};
 use Squidly\Reader\Reader;
-use Squidly\Events\{Outbox,Service,Delivery};
+use Squidly\Events\{BatchSchedule,Outbox,Service,Delivery};
 use Nyholm\Psr7\ServerRequest;
 
 function check(bool $v,string $name):void{if(!$v)throw new RuntimeException($name);echo "PASS $name\n";}
@@ -315,6 +315,104 @@ check($burstService->flushCommitted('alice')['sent']===0,'repeat flush emits no 
 foreach([$subscription,$categorySubscription,$unmatchedSubscription] as $registered){
     $burstService->subscription($a,$registered,true);
 }
+
+check(array_column($catalogue['events'],'name')===['article.created'],'batch catalogue is opt-in');
+putenv('SQUIDLY_BATCH_EVENTS=1');
+$batchCatalogue=rpc($aToken,'events/list',[],'2026-07-28');
+check(array_column($batchCatalogue['events'],'name')===['article.created','article.batch']
+    &&$batchCatalogue['events'][0]===$catalogue['events'][0],'batch discovery preserves immediate contract');
+$batchReceiver=new class implements Delivery {
+    public array $bodies=[];
+    public function post(string $url,array $headers,string $body):array {
+        $message=json_decode($body,true,flags:JSON_THROW_ON_ERROR);
+        if(isset($message['challenge']))return ['status'=>200,'body'=>json_encode(['challenge'=>$message['challenge']])];
+        $this->bodies[]=$body;
+        return ['status'=>count($this->bodies)===1?503:204,'body'=>''];
+    }
+};
+$batchService=new Service($outbox,$batchReceiver);
+$batchRequest=$subscription;
+$batchRequest['name']='article.batch';
+$batchRequest['arguments']=['feed_ids'=>[$feedA],'category_ids'=>[$category['id']],
+    'cadence'=>'daily','local_time'=>'08:00','timezone'=>'America/New_York'];
+$batchSubscription=$batchService->subscription($a,$batchRequest,false)['id'];
+check($batchSubscription!==$sub['id'],'immediate and daily subscriptions can share a callback and feed');
+$windowEnd=time()-1;
+$windowStart=$windowEnd-86400;
+$db->prepare('UPDATE subscriptions SET created_us=? WHERE id=?')->execute([$windowStart*1000000,$batchSubscription]);
+$db->prepare('UPDATE batch_subscriptions SET window_start=?,window_end=? WHERE subscription_id=?')->execute([$windowStart,$windowEnd,$batchSubscription]);
+$batchIds=[];
+for($i=0;$i<50;$i++){
+    $id=(string)(1730000000010000+$i);
+    $guid='digest-'.$id;
+    $ingestedAt=$windowStart+60+$i*1700;
+    $entry=new FreshRSS_Entry($feedA,$guid,'Digest article '.$i,'Fixture author','<p>Only requested explicitly</p>','https://example.test/digest/'.$id,$ingestedAt-60);
+    $entry->_id($id);
+    $outbox->stage('alice',$id,$feedA,$guid,$ingestedAt*1000000);
+    check($entryDao->addEntry($entry->toArray(),false)===true,'digest fixture article committed');
+    $batchService->flushCommitted('alice');
+    $batchIds[]=$id;
+}
+check($outbox->materializeBatches('alice',$windowEnd-1)===0&&$batchReceiver->bodies===[],'50 arrivals cause no early native deliveries');
+check($outbox->materializeBatches('alice',$windowEnd)===1,'one nonempty digest window sealed');
+// Rehearse the pre-batch predicates while the new package has a queued digest.
+$legacyFilter=$db->prepare('SELECT 1 FROM subscriptions WHERE id=? AND (feed IS NULL OR feed=?) AND (category IS NULL OR category=?)');
+$legacyFilter->execute([$batchSubscription,$feedA,$category['id']]);
+$legacyDelivery=$db->prepare('SELECT 1 FROM deliveries WHERE subscription_id=? AND delivered=0 AND next_at<=?');
+$legacyDelivery->execute([$batchSubscription,time()]);
+check($legacyFilter->fetchColumn()===false&&$legacyDelivery->fetchColumn()===false,'pre-batch extension cannot enqueue or deliver against a batch subscription');
+$batchService->processBatches();
+check(count($batchReceiver->bodies)===1,'worker sends one native batch event to the receiver');
+$digest=json_decode($batchReceiver->bodies[0],true,flags:JSON_THROW_ON_ERROR);
+$batchId=$digest['eventId'];
+$window=$db->prepare('SELECT window_start,window_end FROM batch_subscriptions WHERE subscription_id=?');
+$window->execute([$batchSubscription]);
+$savedWindow=$window->fetch(PDO::FETCH_ASSOC);
+$window->closeCursor();
+check((int)$savedWindow['window_start']===$windowStart,'503 does not advance the delivery checkpoint');
+check($digest['name']==='article.batch'&&$digest['cursor']===null&&$digest['data']['batch_id']===$batchId
+    &&$digest['data']['window_start']===gmdate(DATE_ATOM,$windowStart)&&$digest['data']['window_end']===gmdate(DATE_ATOM,$windowEnd)
+    &&$digest['data']['article_count']===50&&count($digest['data']['articles'])===20,'native envelope and byte-bounded overflow preview');
+$next=$digest['data']['next_cursor'];
+$page=rpc($aToken,'tools/call',['name'=>'get_event_batch','arguments'=>['batch_id'=>$batchId,'cursor'=>$next]],'2026-07-28')['structuredContent'];
+$digestRows=array_merge($digest['data']['articles'],$page['articles']);
+check($page['next_cursor']===null&&array_column($digestRows,'article_id')===$batchIds,'continuation retrieves all 50 articles once across overlapping filters');
+check($digestRows[0]['feed_id']===$feedA&&$digestRows[0]['category_id']===$category['id']
+    &&strtotime($digestRows[0]['published_at'])===$windowStart&&strtotime($digestRows[0]['ingested_at'])===$windowStart+60
+    &&strlen($batchReceiver->bodies[0])<8192,'IDs, timestamps and bounded metadata reach the event');
+check($reader->getArticle($batchIds[0])['read']===false,'digest leaves reading state unchanged');
+$otherGrant=$store->createGrant('bob','integration-client',$settings->resource,Scopes::ALL,time());
+$otherToken=bin2hex(random_bytes(40));
+$store->putToken('access',$otherToken,$otherGrant,Scopes::ALL,time()+600);
+$other=$store->authorize($otherToken,$settings->resource,time());
+fails(fn()=>$batchService->getBatch($other,$batchId,$next),'another account with event scope cannot read batch metadata');
+fails(fn()=>$batchService->configureBatch($other,$batchSubscription,true,[]),'another account with event scope cannot pause the subscription');
+$configure=fn(array $options)=>rpc($aToken,'tools/call',['name'=>'configure_event_batch','arguments'=>['subscription_id'=>$batchSubscription]+$options])['structuredContent'];
+check($configure(['paused'=>true])['paused']===true,'pause through the existing event grant');
+$db->prepare('UPDATE batches SET next_attempt_at=0 WHERE id=?')->execute([$batchId]);
+$batchService=new Service(new Outbox($settings->dataDir,$store),$batchReceiver);
+$batchService->processBatches();
+check(count($batchReceiver->bodies)===1,'paused retry remains queued across restart');
+check($batchService->subscription($a,$batchRequest,false)['id']===$batchSubscription&&$configure([])['paused']===true,'native renewal keeps subscription identity and pause state');
+$newSchedule=$configure(['paused'=>false,'cadence'=>'interval','interval_minutes'=>60]);
+check($newSchedule['paused']===false&&$newSchedule['interval_minutes']===60,'resume and change cadence without reauthorization');
+$batchService->processBatches();
+check(count($batchReceiver->bodies)===2&&$batchReceiver->bodies[0]===$batchReceiver->bodies[1],'restarted worker retries byte-identical event and receives one acknowledgment');
+$window->execute([$batchSubscription]);
+$savedWindow=$window->fetch(PDO::FETCH_ASSOC);
+$window->closeCursor();
+check((int)$savedWindow['window_start']===$windowEnd&&(int)$savedWindow['window_end']===strtotime($newSchedule['next_window_end']),'acknowledgment advances checkpoint and preserves changed cadence');
+check($outbox->materializeBatches('alice',(int)$savedWindow['window_end'])===0,'second empty delivery window creates no event');
+$batchService->processBatches();
+check(count($batchReceiver->bodies)===2,'no additional deliveries after acknowledgment');
+$spring=BatchSchedule::parse(['local_time'=>'02:30','timezone'=>'America/New_York']);
+$fall=BatchSchedule::parse(['local_time'=>'01:30','timezone'=>'America/New_York']);
+check($spring->next(strtotime('2026-03-08T00:00:00Z'))===strtotime('2026-03-08T07:30:00Z'),'spring DST gap shifts wall time forward');
+check($fall->next(strtotime('2026-11-01T00:00:00Z'))===strtotime('2026-11-01T05:30:00Z')
+    &&$fall->next(strtotime('2026-11-01T05:30:00Z'))===strtotime('2026-11-02T06:30:00Z'),'fall DST fold delivers only at first occurrence');
+$batchService->subscription($a,$batchRequest,true);
+fails(fn()=>$batchService->getBatch($a,$batchId,$next),'unsubscribing removes continuation access');
+
 check($reader->unsubscribe($feedA)['subscribed']===false,'remove owned subscription');
 check($reader->removeCategory($category['id'])['exists']===false,'empty category removed');
 echo "FreshRSS and MCP integration passed.\n";

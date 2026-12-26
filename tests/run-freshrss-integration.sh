@@ -12,4 +12,5 @@ cp -R "${SQUIDLY_TEST_EXTENSION_DIR:-/work/xExtension-Squidly}" extensions/
 php -r '$p="data/config.php";$c=require $p;$c["extensions_enabled"]["Squidly"]=true;file_put_contents($p,"<?php return ".var_export($c,true).";");'
 if [ "${1:-}" != --install-only ]; then
     php /work/tests/freshrss-integration.php
+    SQUIDLY_BATCH_EVENTS=1 php extensions/xExtension-Squidly/bin/batch-worker.php /var/www/FreshRSS --once
 fi

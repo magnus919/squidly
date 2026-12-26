@@ -6,7 +6,7 @@
 
 - FreshRSS 1.31.x, PHP 8.2 or newer with cURL, OpenSSL, PDO SQLite, JSON and mbstring; working HTTPS on the public FreshRSS URL.
 - FreshRSS form or another authenticated native sign-in, and API access enabled. Anonymous-only instances are deliberately unsupported.
-- Normal FreshRSS feed refresh running on the server. Event delivery runs after refresh, not on an independent polling loop.
+- Normal FreshRSS feed refresh running on the server. Immediate events deliver after refresh. Scheduled digests use the [optional Squidly worker](BATCH-EVENTS.md).
 - A persistent private FreshRSS data directory and a standard HTTPS reverse proxy, if you use one.
 - Administrator access to the extension configuration and the same service identity that runs FreshRSS PHP.
 
@@ -53,7 +53,8 @@ The connected assistant can discover tools for reading, organizing saved entries
 - Inspect FreshRSS's own error logs for Squidly diagnostics. A single failed event must not stop FreshRSS refreshing other feeds. The existing user interface and storage remain independent.
 - Open **Squidly connected apps** to see the latest 50 delivery records and counts from up to 2,000 retained records for your account. The view covers 48 hours, with time and size cleanup on refresh. It keeps event and subscription IDs, status, attempt counts and UTC times, including recent history after unsubscribe. HTTP acknowledgment records the receiver response. Assistant invocation is measured separately. This history starts with newly queued events after upgrading.
 - Connected Apps shows the last successful OAuth renewal recorded for each active grant in UTC. It records successful refresh exchanges after upgrade, separately from event subscription renewal.
-- Clients can renew OAuth access with a valid refresh token and renew event subscriptions before expiry. Squidly caps subscription lifetime at 24 hours. A client that misses renewal must register the subscription again. Reconnect after a revoked grant requires new consent.
+- Clients can renew OAuth access with a valid refresh token and renew event subscriptions before expiry. Immediate subscriptions last up to 24 hours. A client that misses renewal must register the subscription again. Reconnect after a revoked grant requires new consent.
+- To enable daily or interval digests, start the bundled worker and opt in to `article.batch`. See [scheduled article digests](BATCH-EVENTS.md) for configuration, continuation, and retry behavior.
 - If a user revokes the grant, future queued delivery is blocked and tokens cease to work. Do not manually alter private databases or keys; use the connected-apps screen.
 
 See [event delivery acceptance](EVENT-ACCEPTANCE.md) for measured fixture timings and the staging verification procedure.
