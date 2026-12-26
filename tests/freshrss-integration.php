@@ -410,8 +410,34 @@ $fall=BatchSchedule::parse(['local_time'=>'01:30','timezone'=>'America/New_York'
 check($spring->next(strtotime('2026-03-08T00:00:00Z'))===strtotime('2026-03-08T07:30:00Z'),'spring DST gap shifts wall time forward');
 check($fall->next(strtotime('2026-11-01T00:00:00Z'))===strtotime('2026-11-01T05:30:00Z')
     &&$fall->next(strtotime('2026-11-01T05:30:00Z'))===strtotime('2026-11-02T06:30:00Z'),'fall DST fold delivers only at first occurrence');
-$batchService->subscription($a,$batchRequest,true);
-fails(fn()=>$batchService->getBatch($a,$batchId,$next),'unsubscribing removes continuation access');
+
+$capacity=$configure(['paused'=>true]);
+check($capacity['pending_count']===0&&$capacity['last_overflow_at']===null,'acknowledgment releases pending capacity');
+// Set the accounting high-water mark directly to test the overflow branch without 10,000 inserts.
+$db->prepare('UPDATE batch_subscriptions SET pending_count=? WHERE subscription_id=?')->execute([$capacity['pending_limit'],$batchSubscription]);
+$immediate=$service->subscription($a,$subscription,false)['id'];
+$overflowTime=time();
+$outbox->enqueue(['username'=>'alice','article'=>'1730000000099999','feed'=>$feedA,'observed_us'=>(int)(microtime(true)*1000000)],
+    $category['id'],'Over-capacity article',$overflowTime);
+$afterOverflow=$configure([]);
+check($afterOverflow['pending_count']===$capacity['pending_limit']&&strtotime($afterOverflow['last_overflow_at'])===$overflowTime,
+    'paused batch bounds new membership and reports overflow');
+check($outbox->process('alice',$transport,batchOnly:false)['sent']===1,'batch capacity does not block immediate delivery');
+$service->subscription($a,$subscription,true);
+
+$db->prepare('UPDATE batches SET acknowledged_at=? WHERE id=?')->execute([time()-172801,$batchId]);
+$batchService->processBatches();
+$retained=$db->prepare('SELECT count(*) FROM batch_articles WHERE batch_id=?');
+$retained->execute([$batchId]);
+check((int)$retained->fetchColumn()===0,'idle worker removes past-retention batch metadata');
+$retained->closeCursor();
+fails(fn()=>$batchService->getBatch($a,$batchId,$next),'expired continuation is unavailable');
+$db->prepare('UPDATE subscriptions SET expires_at=? WHERE id=?')->execute([time()-1,$batchSubscription]);
+$batchService->processBatches();
+$retained=$db->prepare('SELECT count(*) FROM batch_subscriptions WHERE subscription_id=?');
+$retained->execute([$batchSubscription]);
+check((int)$retained->fetchColumn()===0,'idle worker removes expired paused subscriptions');
+$retained->closeCursor();
 
 check($reader->unsubscribe($feedA)['subscribed']===false,'remove owned subscription');
 check($reader->removeCategory($category['id'])['exists']===false,'empty category removed');

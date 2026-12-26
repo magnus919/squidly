@@ -37,7 +37,7 @@ final class Service {
             $payload=['batch_id'=>['type'=>'string'],'window_start'=>$time,'window_end'=>$time,
                 'article_count'=>['type'=>'integer'],'articles'=>['type'=>'array','items'=>['type'=>'object','properties'=>$fields,
                     'required'=>array_keys($fields),'additionalProperties'=>false]],
-                'next_cursor'=>['type'=>['string','null']]];
+                'next_cursor'=>['type'=>['string','null']],'last_overflow_at'=>['type'=>['string','null']]];
             $events[]=['name'=>'article.batch','description'=>'A scheduled digest of matching new articles. Use get_event_batch to page through all metadata.',
                 'delivery'=>['webhook'],'inputSchema'=>['type'=>'object','properties'=>[
                     'feed_id'=>['type'=>'integer','minimum'=>1],'category_id'=>['type'=>'integer','minimum'=>1],
@@ -131,7 +131,9 @@ final class Service {
     }
 
     public function processBatches():void{
-        foreach($this->outbox->batchUsers(time()) as $user){
+        $now=time();
+        $this->outbox->prune($now);
+        foreach($this->outbox->batchUsers($now) as $user){
             if(!App::activeRefreshUser($user))continue;
             $this->collectCommitted($user);
             $this->outbox->materializeBatches($user,time());
