@@ -140,7 +140,9 @@ SQL);
         if($count>=10000)throw new \RuntimeException('Candidate queue limit reached.');
         $this->run('INSERT OR IGNORE INTO candidates VALUES (?,?,?,?,?)',[$user,$id,$feed,$guid,$nowUs]);
     }
-    public function candidates(string $user):array{return $this->run('SELECT * FROM candidates WHERE username=? ORDER BY observed_us LIMIT 1000',[$user])->fetchAll();}
+    public function candidates(string $user,bool $wholeQueue=false):array{
+        return $this->run('SELECT * FROM candidates WHERE username=? ORDER BY observed_us LIMIT ?',[$user,$wholeQueue?10000:1000])->fetchAll();
+    }
     public function discard(string $user,string $article):void{$this->run('DELETE FROM candidates WHERE username=? AND article=?',[$user,$article]);}
     public function enqueue(array $candidate,int $category,string $title,int $now,?string $committedId=null,?string $publishedAt=null):int{
         $articleId=$committedId??$candidate['article'];

@@ -350,18 +350,20 @@ for($i=0;$i<50;$i++){
     $entry->_id($id);
     $outbox->stage('alice',$id,$feedA,$guid,$ingestedAt*1000000);
     check($entryDao->addEntry($entry->toArray(),false)===true,'digest fixture article committed');
-    $batchService->flushCommitted('alice');
+    if($i<49)$batchService->flushCommitted('alice');
     $batchIds[]=$id;
 }
 check($outbox->materializeBatches('alice',$windowEnd-1)===0&&$batchReceiver->bodies===[],'50 arrivals cause no early native deliveries');
-check($outbox->materializeBatches('alice',$windowEnd)===1,'one nonempty digest window sealed');
+$db->prepare("WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<1000)
+    INSERT INTO candidates SELECT 'alice', 'uncommitted-page-'||n, ?, 'uncommitted-page-'||n, ? FROM ids")
+    ->execute([$feedA,($windowStart+60)*1000000]);
+$batchService->processBatches();
 // Rehearse the pre-batch predicates while the new package has a queued digest.
 $legacyFilter=$db->prepare('SELECT 1 FROM subscriptions WHERE id=? AND (feed IS NULL OR feed=?) AND (category IS NULL OR category=?)');
 $legacyFilter->execute([$batchSubscription,$feedA,$category['id']]);
 $legacyDelivery=$db->prepare('SELECT 1 FROM deliveries WHERE subscription_id=? AND delivered=0 AND next_at<=?');
 $legacyDelivery->execute([$batchSubscription,time()]);
 check($legacyFilter->fetchColumn()===false&&$legacyDelivery->fetchColumn()===false,'pre-batch extension cannot enqueue or deliver against a batch subscription');
-$batchService->processBatches();
 check(count($batchReceiver->bodies)===1,'worker sends one native batch event to the receiver');
 $digest=json_decode($batchReceiver->bodies[0],true,flags:JSON_THROW_ON_ERROR);
 $batchId=$digest['eventId'];
@@ -462,6 +464,13 @@ $batchService->processBatches();
 $retained=$db->prepare('SELECT count(*) FROM batch_subscriptions WHERE subscription_id=?');
 $retained->execute([$batchSubscription]);
 check((int)$retained->fetchColumn()===0,'idle worker removes expired paused subscriptions');
+$retained->closeCursor();
+$batchService->subscription($a,$batchRequest,false);
+putenv('SQUIDLY_BATCH_EVENTS=0');
+fails(fn()=>$batchService->subscription($a,$batchRequest,false),'disabled batch discovery prevents new or renewed subscriptions');
+rpc($aToken,'events/unsubscribe',$batchRequest,'2026-07-28');
+$retained->execute([$batchSubscription]);
+check((int)$retained->fetchColumn()===0,'owning grant can unsubscribe even when batch events are disabled');
 $retained->closeCursor();
 
 check($reader->unsubscribe($feedA)['subscribed']===false,'remove owned subscription');

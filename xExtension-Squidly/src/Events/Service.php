@@ -52,7 +52,7 @@ final class Service {
     public function subscription(Principal $p,array $params,bool $remove):array|object{
         $p->require(Scopes::EVENTS);
         $name=$params['name']??null;
-        $batch=$name==='article.batch'&&self::batchesEnabled();
+        $batch=$name==='article.batch'&&($remove||self::batchesEnabled());
         if((!$batch&&$name!=='article.created')||!is_array($params['arguments']??null)||!is_array($params['delivery']??null))
             throw new \InvalidArgumentException('Invalid event subscription.');
         $a=$params['arguments'];$d=$params['delivery'];
@@ -136,10 +136,14 @@ final class Service {
         $now=time();
         $this->outbox->prune($now);
         foreach($this->outbox->batchUsers($now) as $user){
-            if(!App::activeRefreshUser($user))continue;
-            $this->collectCommitted($user);
-            $this->outbox->materializeBatches($user,time());
-            $this->outbox->process($user,$this->delivery,batchOnly:true);
+            try{
+                if(!App::activeRefreshUser($user))continue;
+                $this->collectCommitted($user,wholeQueue:true);
+                $this->outbox->materializeBatches($user,time());
+                $this->outbox->process($user,$this->delivery,batchOnly:true);
+            }catch(\Throwable){
+                \Minz_Log::warning('Squidly batch processing could not finish for this account.');
+            }
         }
     }
 
@@ -192,9 +196,9 @@ final class Service {
         return $this->outbox->process($user,$this->delivery,batchOnly:false);
     }
 
-    private function collectCommitted(string $user):void{
+    private function collectCommitted(string $user,bool $wholeQueue=false):void{
         $entries=\FreshRSS_Factory::createEntryDao($user);$feedDao=\FreshRSS_Factory::createFeedDao($user);
-        foreach($this->outbox->candidates($user) as $candidate){
+        foreach($this->outbox->candidates($user,$wholeQueue) as $candidate){
             // FreshRSS ranks temporary IDs again when committing a batch.
             $entry=$entries->searchByGuid((int)$candidate['feed'],$candidate['guid']);
             if($entry===null)continue; // not committed, or later removed; TTL bounds retention.
