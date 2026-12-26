@@ -358,6 +358,8 @@ $db->prepare("WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids W
     INSERT INTO candidates SELECT 'alice', 'uncommitted-page-'||n, ?, 'uncommitted-page-'||n, ? FROM ids")
     ->execute([$feedA,($windowStart+60)*1000000]);
 $batchService->processBatches();
+// The subsequent HTTP/WebSub fixture reuses this FreshRSS installation.
+$db->exec("DELETE FROM candidates WHERE username='alice' AND article LIKE 'uncommitted-page-%'");
 // Rehearse the pre-batch predicates while the new package has a queued digest.
 $legacyFilter=$db->prepare('SELECT 1 FROM subscriptions WHERE id=? AND (feed IS NULL OR feed=?) AND (category IS NULL OR category=?)');
 $legacyFilter->execute([$batchSubscription,$feedA,$category['id']]);
